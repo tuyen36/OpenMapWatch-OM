@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OpenMapWatch OM</string>
-    <string name="hint_basic">Bản đồ ngoại tuyến Organic Maps — chạm vào địa điểm để xem</string>
+    <string name="hint_basic">Bản đồ ngoại tuyến • chạm địa điểm để xem</string>
+
+    <!-- Bản đồ / vị trí -->
     <string name="my_position">Vị trí của tôi</string>
     <string name="zoom_in">Phóng to</string>
     <string name="zoom_out">Thu nhỏ</string>
@@ -9,4 +11,55 @@
     <string name="location_services_off">Định vị đang tắt — hãy bật GPS để hiện vị trí</string>
     <string name="init_failed">Không khởi tạo được Organic Maps: %1$s</string>
     <string name="unsupported_graphics">Thiết bị không khởi tạo được bộ vẽ bản đồ (cần OpenGL ES 3.0)</string>
+
+    <!-- Tìm kiếm địa điểm ngoại tuyến -->
+    <string name="search_places">Tìm địa điểm</string>
+    <string name="places_title">Tìm địa điểm ngoại tuyến</string>
+    <string name="place_query_hint">Ví dụ: cà phê, chợ Bến Thành…</string>
+    <string name="find_places">Tìm</string>
+    <string name="place_status_initial">Nhập tên địa điểm hoặc danh mục để tìm trong các bản đồ đã tải.</string>
+    <string name="searching">Đang tìm…</string>
+    <string name="query_empty">Hãy nhập từ khóa tìm kiếm.</string>
+    <string name="search_not_started">Không thể bắt đầu tìm kiếm.</string>
+    <string name="places_not_found">Không tìm thấy địa điểm nào. Hãy kiểm tra đã tải vùng bản đồ chứa nơi bạn muốn tìm chưa.</string>
+    <string name="need_maps_button">Chưa có bản đồ vùng? Tải bản đồ…</string>
+    <plurals name="places_found">
+        <item quantity="one">Tìm thấy %1$d địa điểm trong bản đồ đã tải.</item>
+        <item quantity="other">Tìm thấy %1$d địa điểm trong bản đồ đã tải.</item>
+    </plurals>
+
+    <!-- Tải bản đồ vùng -->
+    <string name="search_maps">Tải bản đồ vùng</string>
+    <string name="maps_title">Tải bản đồ vùng</string>
+    <string name="region_query_hint">Ví dụ: Việt Nam</string>
+    <string name="find_regions">Tìm vùng</string>
+    <string name="region_status_initial">Tìm và chọn vùng, sau đó bấm tải để dùng ngoại tuyến.</string>
+    <string name="searching_regions">Đang tìm vùng bản đồ…</string>
+    <string name="regions_not_found">Không tìm thấy vùng bản đồ phù hợp.</string>
+    <string name="choose_region">Chọn một vùng trong danh sách.</string>
+    <plurals name="regions_found">
+        <item quantity="one">Tìm thấy %1$d vùng. Chọn vùng để tải.</item>
+        <item quantity="other">Tìm thấy %1$d vùng. Chọn vùng để tải.</item>
+    </plurals>
+    <string name="storage_full">Không đủ dung lượng trống để tải vùng này.</string>
+    <string name="download_region">Tải vùng bản đồ</string>
+    <string name="update_region">Cập nhật bản đồ</string>
+    <string name="retry_download">Thử lại</string>
+    <string name="cancel_download">Hủy tải</string>
+    <string name="downloaded_done">Đã tải xong</string>
+    <string name="download_in_progress">Đang tải…</string>
+    <string name="map_available">Có thể tải</string>
+    <string name="map_ready">Đã tải — dùng được ngoại tuyến</string>
+    <string name="map_updatable">Có bản cập nhật mới</string>
+    <string name="map_unknown">Không rõ trạng thái</string>
+    <string name="downloading">Đang tải…</string>
+    <string name="enqueued">Đang chờ tải…</string>
+    <string name="applying">Đang xử lý bản đồ đã tải…</string>
+    <string name="partly">Đã tải một phần</string>
+    <string name="download_failed">Tải thất bại (mã lỗi %1$d). Hãy thử lại.</string>
+    <string name="download_progress">Đang tải: %1$d%% (%2$s / %3$s)</string>
+    <string name="region_info">%1$s\n%2$s • %3$s</string>
+    <string name="region_info_no_size">%1$s\n%2$s</string>
+    <string name="download_started">Đã bắt đầu tải vùng đã chọn…</string>
+    <string name="download_cancelled">Đã hủy tải vùng đã chọn.</string>
 </resources>

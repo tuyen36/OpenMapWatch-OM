@@ -14,7 +14,7 @@
         android:id="@+id/txt_hint"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|center_horizontal"
+        android:layout_gravity="top|start"
         android:background="#E6FFFFFF"
         android:paddingStart="10dp"
         android:paddingTop="4dp"
@@ -23,6 +23,33 @@
         android:text="@string/hint_basic"
         android:textColor="#212121"
         android:textSize="12sp" />
+
+    <LinearLayout
+        android:id="@+id/top_buttons"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="@dimen/fab_margin"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/btn_search"
+            style="?attr/floatingActionButtonSmallStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:contentDescription="@string/search_places"
+            app:srcCompat="@drawable/ic_search" />
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/btn_maps"
+            style="?attr/floatingActionButtonSmallStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:contentDescription="@string/search_maps"
+            app:srcCompat="@drawable/ic_download" />
+    </LinearLayout>
 
     <LinearLayout
         android:id="@+id/map_buttons"

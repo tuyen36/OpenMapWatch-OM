@@ -5,10 +5,15 @@ OpenMapWatch phiên bản dùng **Organic Maps Android SDK** (renderer, bản đ
 ## Trạng thái
 
 - **Bước 1 (xong):** khung app + bản đồ Organic Maps SDK (kéo/phóng, vị trí của tôi, chạm xem địa điểm).
-- Bước 2: tải vùng bản đồ (Việt Nam) + tìm kiếm offline.
+- **Bước 2 (xong):** tải vùng bản đồ ngoại tuyến (tìm vùng, ví dụ "Việt Nam"; tải/cập nhật/hủy, tiến trình, kiểm tra dung lượng) + tìm kiếm địa điểm/danh mục offline trên các vùng đã tải (chạm kết quả để đưa bản đồ tới nơi đó).
 - Bước 3: chỉ đường + dẫn đường offline (RoutingController/RoutingInfo) + TTS tiếng Việt.
 - Bước 4: màn hình phụ HTTP cho BlackBerry 9800 / trình duyệt cũ (port từ OpenMapWatch v1.3).
 - Bước 5: test trên điện thoại thật.
+
+## Hướng dẫn dùng nhanh
+
+- Nút ⬇ (góc trên phải): tìm vùng bản đồ (gõ `Việt Nam`, `Vietnam`…), chọn vùng rồi bấm **Tải vùng bản đồ**. Cần mạng WiFi/3G lần đầu; sau đó bản đồ dùng hoàn toàn ngoại tuyến. Có thể hủy giữa chừng; lỗi mạng bấm **Thử lại**.
+- Nút 🔍 (góc trên phải): tìm địa điểm/danh mục trong các vùng đã tải (ví dụ `cà phê`, `chợ Bến Thành`, `bệnh viện`) — không cần mạng. Chạm kết quả để bản đồ di chuyển tới địa điểm và hiện thông tin.
 
 ## Build (GitHub Actions)
 
