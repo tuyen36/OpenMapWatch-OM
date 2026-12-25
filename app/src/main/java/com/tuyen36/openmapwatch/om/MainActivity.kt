@@ -53,6 +53,9 @@ class MainActivity :
 
     private lateinit var organicMaps: OrganicMaps
     private var mapController: MapController? = null
+    private val onMapsReady = Runnable {
+        if (!isFinishing && !isDestroyed && mapController == null) onCoreInitialized()
+    }
     private lateinit var myPositionFab: FloatingActionButton
     private var placeSnackbar: Snackbar? = null
     private var pendingLocationResult = false
@@ -82,15 +85,14 @@ class MainActivity :
         enableEdgeToEdge()
         val app = application as OpenMapWatchApp
         organicMaps = app.organicMaps
-        app.ready.observe(this) { ready ->
-            if (ready && mapController == null && !isFinishing && !isDestroyed) onCoreInitialized()
-        }
         try {
             app.initialize()
         } catch (e: IOException) {
             Toast.makeText(this, getString(R.string.init_failed, e.message), Toast.LENGTH_LONG).show()
             finish()
         }
+        // SDK nạp bản đồ bất đồng bộ; chỉ dựng MapView và dùng API native khi mapsReadiness sẵn sàng.
+        app.mapsReadiness.runWhenReady(onMapsReady)
     }
 
     private fun onCoreInitialized() {
@@ -184,6 +186,7 @@ class MainActivity :
 
     override fun onDestroy() {
         super.onDestroy()
+        organicMaps.mapsReadiness.cancel(onMapsReady)
         if (mapController != null) {
             LocationState.nativeRemoveListener()
             Framework.nativeRemovePlacePageActivationListener(this)
