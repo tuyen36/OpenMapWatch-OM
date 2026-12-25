@@ -2,6 +2,7 @@ package com.tuyen36.openmapwatch.om
 
 import android.Manifest
 import android.app.PendingIntent
+import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -36,6 +37,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.os.BundleCompat
@@ -177,17 +179,77 @@ class MainActivity :
     private var configuringTts = false
     private val ttsStateListener = Runnable { onTtsStateChanged() }
 
-    // --- Màn hình phụ (HTTP cho BlackBerry 9800 / trình duyệt cũ) ---
+    // --- Màn hình phụ (HTTP + Bluetooth SPP cho BlackBerry 9800) ---
     private val companionHandler = Handler(Looper.getMainLooper())
     private var companionDialogRunnable: Runnable? = null
+    private var companionDialogRefresh: Runnable? = null
+    private var companionDialog: AlertDialog? = null
+    private var companionDialogKey: String? = null
     private var companionDialogAttempt = 0
     private var captureRunning = false
     private var captureInFlight = false
     private var lastCaptureAt = 0L
     private var lastCaptureVersion = -1L
+    private var pendingBluetoothAction = BT_ACTION_NONE
+    private var companionPromptInFlight = false
+
+    private val bluetoothPermissionsRequest =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            companionPromptInFlight = false
+            val connectGranted = hasBluetoothConnectPermission()
+            if (!connectGranted) {
+                Toast.makeText(this, R.string.companion_bt_permission_denied, Toast.LENGTH_SHORT).show()
+            }
+            if (CompanionScreen.running) retryCompanionBluetooth()
+            val pending = pendingBluetoothAction
+            var launched = false
+            if (pending != BT_ACTION_NONE) {
+                val canRun = when (pending) {
+                    BT_ACTION_ENABLE -> connectGranted
+                    BT_ACTION_DISCOVERABLE -> connectGranted && hasBluetoothAdvertisePermission()
+                    else -> false
+                }
+                if (canRun) {
+                    launchPendingBluetoothAction()
+                    launched = true
+                } else {
+                    pendingBluetoothAction = BT_ACTION_NONE
+                    if (pending == BT_ACTION_DISCOVERABLE && connectGranted) {
+                        Toast.makeText(this, R.string.companion_bt_permission_denied, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            if (!launched) refreshCompanionDialogSoon()
+        }
+
+    private val bluetoothEnableRequest =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            companionPromptInFlight = false
+            if (result.resultCode == RESULT_OK) {
+                retryCompanionBluetooth()
+            } else {
+                Toast.makeText(this, R.string.companion_bt_enable_failed, Toast.LENGTH_SHORT).show()
+            }
+            refreshCompanionDialogSoon()
+        }
+
+    private val bluetoothDiscoverableRequest =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            companionPromptInFlight = false
+            if (result.resultCode != RESULT_CANCELED) {
+                Toast.makeText(this, R.string.companion_bt_discoverable_started, Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, R.string.companion_bt_discoverable_failed, Toast.LENGTH_SHORT).show()
+            }
+            refreshCompanionDialogSoon()
+        }
 
     private val notificationPermissionRequest =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* Không bắt buộc */ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            companionPromptInFlight = false
+            // Xin quyền Bluetooth sau khi hộp thoại quyền thông báo đóng để không chồng 2 yêu cầu.
+            requestBluetoothPermissionsIfNeeded()
+        }
 
     // Chụp MapView (SurfaceView) bằng PixelCopy theo nhịp, nén JPEG 480×360 cho /map.jpg.
     private val captureRunnable = object : Runnable {
@@ -375,7 +437,11 @@ class MainActivity :
             resumeLocation()
             processPendingLocationResult()
         }
-        if (CompanionScreen.running) startCaptureLoop()
+        if (CompanionScreen.running) {
+            // Tự thử lại Bluetooth khi quay lại app (vd. vừa bật Bluetooth từ Cài đặt / thanh thông báo).
+            retryCompanionBluetooth()
+            startCaptureLoop()
+        }
         updateKeepScreenOn()
     }
 
@@ -401,7 +467,8 @@ class MainActivity :
         if (searchReady) unsubscribeSearch()
         super.onStop()
         // Màn hình phụ cần MapView đang vẽ nên chỉ chạy khi app ở foreground: rời app thì tắt server.
-        if (CompanionScreen.running) {
+        // Ngoại lệ: đang mở hộp thoại hệ thống (quyền / bật Bluetooth / tìm thấy) để không tự tắt giữa chừng.
+        if (CompanionScreen.running && !companionPromptInFlight) {
             stopService(Intent(this, CompanionScreenService::class.java))
         }
         // Tiết kiệm pin khi app ở nền.
@@ -416,6 +483,8 @@ class MainActivity :
             stopService(Intent(this, CompanionScreenService::class.java))
         }
         super.onDestroy()
+        companionDialog?.dismiss()
+        companionDialog = null
         placesDialog?.dismiss()
         mapsDialog?.dismiss()
         if (searchReady && isFinishing) {
@@ -1478,12 +1547,15 @@ class MainActivity :
 
     private fun onCompanionClicked() {
         if (CompanionScreen.running) {
+            retryCompanionBluetooth()
             startCaptureLoop()
             showCompanionDialog()
+            refreshCompanionDialogSoon()
             return
         }
         CompanionScreen.lastError = null
-        requestNotificationPermissionIfNeeded()
+        val notificationRequested = requestNotificationPermissionIfNeeded()
+        if (!notificationRequested) requestBluetoothPermissionsIfNeeded()
         try {
             ContextCompat.startForegroundService(this, Intent(this, CompanionScreenService::class.java))
         } catch (e: Exception) {
@@ -1498,17 +1570,136 @@ class MainActivity :
         scheduleCompanionDialog()
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
+    private fun requestNotificationPermissionIfNeeded(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            try {
+            return try {
+                companionPromptInFlight = true
                 notificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+                true
             } catch (e: Exception) {
                 // Không bắt buộc — service vẫn chạy dù chưa có quyền thông báo.
+                companionPromptInFlight = false
+                false
             }
         }
+        return false
+    }
+
+    private fun hasBluetoothConnectPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun hasBluetoothAdvertisePermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_ADVERTISE) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /** Trả về true nếu đã mở hộp thoại xin quyền Bluetooth. */
+    private fun requestBluetoothPermissionsIfNeeded(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        val missing = ArrayList<String>(2)
+        if (!hasBluetoothConnectPermission()) missing.add(Manifest.permission.BLUETOOTH_CONNECT)
+        if (!hasBluetoothAdvertisePermission()) missing.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        if (missing.isEmpty()) return false
+        return try {
+            companionPromptInFlight = true
+            bluetoothPermissionsRequest.launch(missing.toTypedArray())
+            true
+        } catch (e: Exception) {
+            companionPromptInFlight = false
+            false
+        }
+    }
+
+    private fun retryCompanionBluetooth() {
+        if (!CompanionScreen.running) return
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                Intent(this, CompanionScreenService::class.java)
+                    .setAction(CompanionScreenService.ACTION_RETRY_BLUETOOTH),
+            )
+        } catch (e: Exception) {
+            // Bỏ qua — Wi-Fi vẫn hoạt động.
+        }
+    }
+
+    private fun startBluetoothAction(action: Int) {
+        pendingBluetoothAction = action
+        val needConnect = !hasBluetoothConnectPermission()
+        val needAdvertise = action == BT_ACTION_DISCOVERABLE && !hasBluetoothAdvertisePermission()
+        if (needConnect || needAdvertise) {
+            if (!requestBluetoothPermissionsIfNeeded()) {
+                launchPendingBluetoothAction()
+            }
+        } else {
+            launchPendingBluetoothAction()
+        }
+    }
+
+    private fun launchPendingBluetoothAction() {
+        val action = pendingBluetoothAction
+        pendingBluetoothAction = BT_ACTION_NONE
+        when (action) {
+            BT_ACTION_ENABLE -> launchBluetoothEnable()
+            BT_ACTION_DISCOVERABLE -> launchBluetoothDiscoverable()
+            else -> {
+                // Không có hành động chờ.
+            }
+        }
+    }
+
+    private fun launchBluetoothEnable() {
+        try {
+            companionPromptInFlight = true
+            bluetoothEnableRequest.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        } catch (e: Exception) {
+            companionPromptInFlight = false
+            Toast.makeText(this, R.string.companion_bt_enable_failed, Toast.LENGTH_SHORT).show()
+            refreshCompanionDialogSoon()
+        }
+    }
+
+    private fun launchBluetoothDiscoverable() {
+        try {
+            companionPromptInFlight = true
+            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
+            bluetoothDiscoverableRequest.launch(intent)
+        } catch (e: Exception) {
+            companionPromptInFlight = false
+            Toast.makeText(this, R.string.companion_bt_discoverable_failed, Toast.LENGTH_SHORT).show()
+            refreshCompanionDialogSoon()
+        }
+    }
+
+    private fun refreshCompanionDialogSoon() {
+        scheduleCompanionDialogRefresh(350L, requireShowing = false)
+    }
+
+    /**
+     * requireShowing = false: mở lại hộp thoại sau khi hộp thoại hệ thống (quyền / bật Bluetooth) đóng.
+     * requireShowing = true: nhịp tự cập nhật trạng thái khi hộp thoại còn đang mở; tự dừng khi đã đóng.
+     */
+    private fun scheduleCompanionDialogRefresh(delayMs: Long, requireShowing: Boolean) {
+        companionDialogRefresh?.let { companionHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            companionDialogRefresh = null
+            if (isFinishing || isDestroyed) return@Runnable
+            if (!CompanionScreen.running) {
+                companionDialogKey = null
+                if (companionDialog?.isShowing == true) companionDialog?.dismiss()
+                return@Runnable
+            }
+            if (requireShowing && companionDialog?.isShowing != true) return@Runnable
+            showCompanionDialog()
+        }
+        companionDialogRefresh = runnable
+        companionHandler.postDelayed(runnable, delayMs)
     }
 
     /** Đợi service mở cổng HTTP xong (thường < 100ms) rồi mới hiện hộp thoại URL. */
@@ -1540,8 +1731,10 @@ class MainActivity :
     private fun showCompanionDialog() {
         if (isFinishing || isDestroyed) return
         if (!CompanionScreen.running) {
+            companionDialogKey = null
             val error = CompanionScreen.lastError ?: getString(R.string.companion_error_unknown)
-            MaterialAlertDialogBuilder(this)
+            companionDialog?.dismiss()
+            companionDialog = MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.companion_dialog_title_error)
                 .setMessage(getString(R.string.companion_start_failed, error))
                 .setPositiveButton(R.string.offline_close, null)
@@ -1550,17 +1743,58 @@ class MainActivity :
         }
         updateKeepScreenOn()
         val urls = CompanionScreen.urls()
-        val message = if (urls.isEmpty()) {
+        val btState = CompanionScreen.bluetoothState
+        val phoneName = CompanionScreen.bluetoothAdapterName?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.companion_bt_phone_name_unknown)
+        val key = urls.joinToString("|") + "|" + btState.name + "|" +
+            (CompanionScreen.bluetoothClientName ?: "") + "|" +
+            (CompanionScreen.bluetoothError ?: "") + "|" + phoneName
+        if (companionDialog?.isShowing == true && companionDialogKey == key) {
+            scheduleCompanionDialogRefresh(COMPANION_DIALOG_TICK_MS, requireShowing = true)
+            return
+        }
+        val wifiPart = if (urls.isEmpty()) {
             getString(R.string.companion_dialog_no_network)
         } else {
-            getString(R.string.companion_dialog_message, urls.joinToString("\n"))
+            getString(R.string.companion_dialog_wifi_urls, urls.joinToString("\n"))
         }
-        MaterialAlertDialogBuilder(this)
+        val message = getString(
+            R.string.companion_dialog_message,
+            wifiPart,
+            CompanionScreen.bluetoothStatusText(this),
+            phoneName,
+        )
+        val builder = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.companion_dialog_title_on)
             .setMessage(message)
             .setPositiveButton(R.string.offline_close, null)
             .setNegativeButton(R.string.companion_stop) { _, _ -> stopCompanionScreen() }
-            .show()
+        when (btState) {
+            CompanionBluetoothState.NO_PERMISSION -> builder.setNeutralButton(R.string.companion_bt_permission_button) { _, _ ->
+                if (!requestBluetoothPermissionsIfNeeded()) {
+                    retryCompanionBluetooth()
+                    refreshCompanionDialogSoon()
+                }
+            }
+            CompanionBluetoothState.OFF -> builder.setNeutralButton(R.string.companion_bt_enable_button) { _, _ ->
+                startBluetoothAction(BT_ACTION_ENABLE)
+            }
+            CompanionBluetoothState.ERROR -> builder.setNeutralButton(R.string.companion_bt_retry_button) { _, _ ->
+                retryCompanionBluetooth()
+                refreshCompanionDialogSoon()
+            }
+            CompanionBluetoothState.LISTENING, CompanionBluetoothState.CONNECTED ->
+                builder.setNeutralButton(R.string.companion_bt_discoverable_button) { _, _ ->
+                    startBluetoothAction(BT_ACTION_DISCOVERABLE)
+                }
+            CompanionBluetoothState.UNSUPPORTED -> {
+                // Không có nút Bluetooth.
+            }
+        }
+        companionDialog?.dismiss()
+        companionDialog = builder.show()
+        companionDialogKey = key
+        scheduleCompanionDialogRefresh(COMPANION_DIALOG_TICK_MS, requireShowing = true)
     }
 
     private fun stopCompanionScreen() {
@@ -1568,6 +1802,9 @@ class MainActivity :
         stopCaptureLoop()
         CompanionScreen.running = false
         CompanionScreen.port = 0
+        CompanionScreen.bluetoothState = CompanionBluetoothState.OFF
+        CompanionScreen.bluetoothClientName = null
+        companionDialogKey = null
         updateKeepScreenOn()
         Toast.makeText(this, R.string.companion_stopped, Toast.LENGTH_SHORT).show()
     }
@@ -1668,8 +1905,7 @@ class MainActivity :
                 frame.compress(Bitmap.CompressFormat.JPEG, CAPTURE_JPEG_QUALITY, out)
                 val bytes = out.toByteArray()
                 if (CompanionScreen.running && bytes.isNotEmpty()) {
-                    CompanionScreen.mapJpeg = bytes
-                    CompanionScreen.mapJpegAt = System.currentTimeMillis()
+                    CompanionScreen.updateMapJpeg(bytes)
                 }
             } finally {
                 frame.recycle()
@@ -1844,5 +2080,10 @@ class MainActivity :
         private const val COMPANION_DIALOG_DELAY_MS = 700L
         private const val COMPANION_DIALOG_RETRY_MS = 150L
         private const val COMPANION_DIALOG_MAX_ATTEMPTS = 20
+        private const val COMPANION_DIALOG_TICK_MS = 1000L
+
+        private const val BT_ACTION_NONE = 0
+        private const val BT_ACTION_ENABLE = 1
+        private const val BT_ACTION_DISCOVERABLE = 2
     }
 }

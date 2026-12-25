@@ -10,4 +10,5 @@ captures/
 *.apk
 *.aab
 output/
+bb-client/build/
 .DS_Store

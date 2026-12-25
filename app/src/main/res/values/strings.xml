@@ -130,23 +130,42 @@
     <string name="voice_unavailable">Giọng: Không có</string>
     <string name="tts_no_vietnamese">Không tìm thấy giọng đọc tiếng Việt trên máy — sẽ dùng giọng mặc định nếu có.</string>
 
-    <!-- Màn hình phụ (BlackBerry 9800 / trình duyệt cũ) -->
+    <!-- Màn hình phụ (BlackBerry 9800 / trình duyệt cũ + Bluetooth SPP) -->
     <string name="btn_companion">Màn hình phụ (BlackBerry)</string>
     <string name="offline_close">Đóng</string>
     <string name="companion_dialog_title_on">Màn hình phụ đang bật</string>
     <string name="companion_dialog_title_error">Chưa bật được màn hình phụ</string>
-    <string name="companion_dialog_message">Trên điện thoại BlackBerry, nối cùng WiFi/hotspot với điện thoại này rồi mở trình duyệt và nhập:\n\n%1$s\n\nGiữ ứng dụng đang mở trên điện thoại (màn hình điện thoại sẽ sáng liên tục khi bật màn hình phụ) để bản đồ tiếp tục cập nhật.</string>
-    <string name="companion_dialog_no_network">Chưa có kết nối WiFi/hotspot. Hãy bật WiFi hoặc hotspot rồi mở lại màn hình phụ.</string>
+    <string name="companion_dialog_wifi_urls">Wi-Fi: nối cùng WiFi/hotspot với điện thoại này rồi mở trên trình duyệt BB:\n%1$s</string>
+    <string name="companion_dialog_no_network">Wi-Fi: chưa có kết nối WiFi/hotspot. Hãy bật WiFi hoặc hotspot rồi mở lại màn hình phụ.</string>
+    <string name="companion_dialog_message">%1$s\n\nBluetooth: %2$s\nTrên BB 9800: Cài đặt Bluetooth → ghép đôi với điện thoại này (tên Bluetooth: %3$s; bấm Bật tìm thấy nếu cần), rồi mở ứng dụng OpenMapWatch BB và chọn điện thoại.\n\nGiữ ứng dụng đang mở trên điện thoại (màn hình sẽ sáng liên tục) để bản đồ tiếp tục cập nhật.</string>
     <string name="companion_start_failed">Không bật được màn hình phụ: %1$s</string>
     <string name="companion_error_unknown">không rõ lỗi</string>
     <string name="companion_port_error">Không mở được cổng HTTP (8080–8091 đều bận)</string>
     <string name="companion_stop">Tắt màn hình phụ</string>
     <string name="companion_stopped">Đã tắt màn hình phụ</string>
     <string name="companion_running_title">Đang bật màn hình phụ</string>
-    <string name="companion_notification_text">Mở %1$s trên BB 9800</string>
+    <string name="companion_notification_text">Wi-Fi: %1$s • Bluetooth: %2$s</string>
     <string name="companion_channel_name">Màn hình phụ</string>
     <string name="companion_channel_desc">Thông báo khi màn hình phụ cho BlackBerry đang bật</string>
     <string name="companion_idle_detail">Chưa chọn điểm đến</string>
     <string name="companion_footer_ready">Sẵn sàng</string>
     <string name="companion_footer_no_location">Chưa có vị trí</string>
+
+    <!-- Bluetooth SPP cho ứng dụng OpenMapWatch BB -->
+    <string name="companion_bt_status_off">Bluetooth đang tắt</string>
+    <string name="companion_bt_status_no_permission">chưa có quyền Bluetooth</string>
+    <string name="companion_bt_status_unsupported">máy không hỗ trợ Bluetooth</string>
+    <string name="companion_bt_status_listening">đang chờ BB 9800 kết nối</string>
+    <string name="companion_bt_status_connected">đã kết nối %1$s</string>
+    <string name="companion_bt_status_error">lỗi: %1$s</string>
+    <string name="companion_bt_client_default">BB 9800</string>
+    <string name="companion_bt_phone_name_unknown">điện thoại Android</string>
+    <string name="companion_bt_permission_button">Cấp quyền Bluetooth</string>
+    <string name="companion_bt_enable_button">Bật Bluetooth</string>
+    <string name="companion_bt_discoverable_button">Bật tìm thấy</string>
+    <string name="companion_bt_retry_button">Thử lại</string>
+    <string name="companion_bt_discoverable_started">Điện thoại đang ở chế độ tìm thấy Bluetooth (khoảng 5 phút)</string>
+    <string name="companion_bt_discoverable_failed">Không bật được chế độ tìm thấy Bluetooth</string>
+    <string name="companion_bt_enable_failed">Không bật được Bluetooth</string>
+    <string name="companion_bt_permission_denied">Chưa có quyền Bluetooth — chỉ dùng được Wi-Fi</string>
 </resources>

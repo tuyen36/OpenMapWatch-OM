@@ -7,8 +7,8 @@ OpenMapWatch phiên bản dùng **Organic Maps Android SDK** (renderer, bản đ
 - **Bước 1 (xong):** khung app + bản đồ Organic Maps SDK (kéo/phóng, vị trí của tôi, chạm xem địa điểm).
 - **Bước 2 (xong):** tải vùng bản đồ ngoại tuyến (tìm vùng, ví dụ "Việt Nam"; tải/cập nhật/hủy, tiến trình, kiểm tra dung lượng) + tìm kiếm địa điểm/danh mục offline trên các vùng đã tải (chạm kết quả để đưa bản đồ tới nơi đó).
 - **Bước 3 (xong):** chỉ đường + dẫn đường ngoại tuyến (RoutingController/RoutingInfo) cho Đi bộ / Xe đạp / Ô tô, tự tải bản đồ còn thiếu khi tính lộ trình, HUD hướng dẫn rẽ + TTS tiếng Việt.
-- **Bước 4 (xong):** màn hình phụ HTTP cho BlackBerry 9800 / trình duyệt cũ — foreground service mở HTTP server (cổng 8080–8091), trang HTML siêu nhẹ 480×360 (`/`, `/map.jpg`, `/info.txt`), ảnh bản đồ chụp từ MapView bằng PixelCopy và HUD dẫn đường cập nhật liên tục qua WiFi/hotspot.
-- Bước 5: test trên điện thoại thật + BB 9800.
+- **Bước 4 (xong):** màn hình phụ cho BlackBerry 9800 — foreground service vừa mở HTTP server (cổng 8080–8091, trang HTML siêu nhẹ 480×360 cho trình duyệt cũ) vừa mở Bluetooth SPP server (RFCOMM, UUID SPP chuẩn). Ảnh bản đồ chụp từ MapView bằng PixelCopy + HUD dẫn đường được gửi liên tục qua WiFi/hotspot hoặc qua ứng dụng Java ME **OpenMapWatch BB** (`bb-client/`) mà không cần WiFi/3G/trình duyệt.
+- Bước 5: test trên điện thoại thật + BB 9800 (chưa có thiết bị thật để kiểm thử runtime; bản BB client đã build thành công `.cod`).
 
 ## Hướng dẫn dùng nhanh
 
@@ -17,13 +17,20 @@ OpenMapWatch phiên bản dùng **Organic Maps Android SDK** (renderer, bản đ
 - **Chỉ đường:** chạm một địa điểm trên bản đồ → bấm **Chỉ đường** trên thanh thông tin. Chọn phương tiện (Đi bộ / Xe đạp / Ô tô) trong bảng Lộ trình; đổi phương tiện sẽ tính lại đường. Cần bật GPS/quyền vị trí để lấy điểm đi từ vị trí hiện tại. Nếu thiếu bản đồ, bấm **Tải bản đồ còn thiếu** rồi đợi tải xong (tự tính lại đường).
 - **Dẫn đường:** khi lộ trình đã sẵn sàng, bấm **Bắt đầu dẫn đường** để xem hướng dẫn rẽ, khoảng cách tới ngã rẽ, tổng quãng đường/thời gian/giờ đến nơi và nghe đọc bằng giọng tiếng Việt (máy cần có giọng TTS tiếng Việt, ví dụ Google Speech Services / cài giọng Việt trong Cài đặt → Ngôn ngữ → Chuyển văn bản thành giọng nói). Nút **Giọng: Bật/Tắt** bật tắt đọc; **Kết thúc dẫn đường** dừng và đóng bảng.
 - Lưu ý: chưa có foreground service vị trí nên khi rời app (về màn hình chính) quá trình dẫn đường sẽ tự dừng; lộ trình đang lập vẫn giữ khi quay lại.
-- **Màn hình phụ (BlackBerry 9800 / trình duyệt cũ):** bấm nút màn hình phụ (góc trên phải, dưới nút tải bản đồ). App mở HTTP server và hiện hộp thoại kèm địa chỉ dạng `http://<ip>:<cổng>/` (ví dụ `http://192.168.43.1:8080/`). Trên BB 9800, nối cùng WiFi/hotspot với điện thoại rồi mở địa chỉ đó bằng trình duyệt. Trang tự cập nhật ảnh bản đồ 480×360 + câu hướng dẫn rẽ, khoảng cách, quãng đường/thời gian/giờ đến nơi. Giữ ứng dụng đang mở trên điện thoại (màn hình điện thoại sẽ sáng liên tục khi bật màn hình phụ); rời app hoặc bấm **Tắt màn hình phụ** (trong hộp thoại hoặc trên thanh thông báo) để dừng server. Trên Android 13+ app sẽ xin quyền thông báo (không bắt buộc để chạy server).
+- **Màn hình phụ (BlackBerry 9800 / trình duyệt cũ, qua WiFi):** bấm nút màn hình phụ (góc trên phải, dưới nút tải bản đồ). App mở HTTP server và hiện hộp thoại kèm địa chỉ dạng `http://<ip>:<cổng>/` (ví dụ `http://192.168.43.1:8080/`). Trên BB 9800, nối cùng WiFi/hotspot với điện thoại rồi mở địa chỉ đó bằng trình duyệt. Trang tự cập nhật ảnh bản đồ 480×360 + câu hướng dẫn rẽ, khoảng cách, quãng đường/thời gian/giờ đến nơi.
+- **Màn hình phụ qua Bluetooth (không cần WiFi/trình duyệt):** cài ứng dụng **OpenMapWatch BB** (`bb-client/`, file `OpenMapWatchBB.cod` tải từ artifact/release `bb-client-latest` của GitHub Actions) lên BB 9800. Trên Android 12+ app sẽ xin quyền Bluetooth (và quyền thông báo trên Android 13+, không bắt buộc); bật Bluetooth, bấm **Bật tìm thấy** nếu cần. Trên BB: Cài đặt → Bluetooth → ghép đôi với điện thoại, mở **OpenMapWatch BB**, chọn điện thoại trong danh sách (hoặc **Tìm mới** / **Nhập MAC**). App BB lưu MAC, tự kết nối lại và hiển thị bản đồ + HUD 480×360 (ngang đẹp nhất; dọc bản đồ căn giữa). Hộp thoại trên Android hiển thị trạng thái Bluetooth (`đang chờ`, `đã kết nối <tên BB>`, lỗi) và tự cập nhật; nút **Bật tìm thấy** mở chế độ tìm thấy ~5 phút. Có thể dùng song song cả WiFi và Bluetooth.
+- **Lưu ý chung:** giữ ứng dụng đang mở trên điện thoại (màn hình điện thoại sẽ sáng liên tục khi bật màn hình phụ); rời app hoặc bấm **Tắt màn hình phụ** (trong hộp thoại hoặc trên thanh thông báo) để dừng cả HTTP lẫn Bluetooth. Chi tiết cài đặt/giao thức BB client xem `bb-client/README.md`.
 
 ## Build (GitHub Actions)
 
 Workflow `.github/workflows/build-apk.yml`:
 - Tải repo Maven của Organic Maps SDK (arm64) từ Release `sdk-arm64-1` của fork `tuyen36/organicmaps`.
-- Build `assembleDebug` với `-PsdkRepository=...`, upload artifact và cập nhật Release `om-debug-latest` với file `OpenMapWatch-OM-debug.apk`.
+- Build `assembleDebug` với `-PsdkRepository=...`, upload artifact `OpenMapWatch-OM-debug` và cập nhật Release `om-debug-latest` với file `OpenMapWatch-OM-debug.apk`.
+
+Workflow `.github/workflows/build-bb-client.yml`:
+- Tải các tool đã ghim phiên bản + SHA-256 (ECJ 3.12.3, ProGuard 6.2.2, `rapc.jar`, `net_rim_api.jar`).
+- Biên dịch `bb-client/` ra bytecode Java 1.3 (CLDC 1.1), preverify bằng ProGuard `-microedition`, đóng gói `.cod`/`.jad`/`.jar` bằng rapc.
+- Upload artifact `OpenMapWatchBB` và cập nhật Release `bb-client-latest` với `OpenMapWatchBB.cod`, `OpenMapWatchBB.jad`, `OpenMapWatchBB.jar`.
 
 ## Build local
 
@@ -36,6 +43,6 @@ Yêu cầu: JDK 21, Android SDK Platform 37. SDK Organic Maps đã build sẵn n
 ## Công nghệ
 
 - Organic Maps Android SDK `0.0.0-sdk-check` (`app.organicmaps.sdk:sdk`, `maps-world`), arm64-v8a.
-- Màn hình phụ: `CompanionScreenService` (foreground service `location|specialUse`), `ServerSocket` thuần Java + luồng mỗi kết nối, ảnh bản đồ chụp bằng `PixelCopy` từ `MapView` (SurfaceView) rồi cắt 4:3 và nén JPEG 480×360; phía BB dùng HTML/CSS đơn giản + `XMLHttpRequest` (ES3), không thư viện ngoài, không HTTPS.
+- Màn hình phụ: `CompanionScreenService` (foreground service `location|specialUse`), `ServerSocket` thuần Java cho WiFi + `BluetoothServerSocket` RFCOMM SPP (`00001101-0000-1000-8000-00805F9B34FB`, 1 client BB), ảnh bản đồ chụp bằng `PixelCopy` từ `MapView` (SurfaceView) rồi cắt 4:3 và nén JPEG 480×360. Frame Bluetooth nhị phân `OMW1` (big-endian: 4 độ dài + HUD UTF-8 + JPEG, text ≤1024 byte/mục, JPEG ≤512 KiB). Phía BB dùng HTML/CSS + `XMLHttpRequest` (ES3) cho WiFi, hoặc MIDlet Java ME MIDP 2.0/CLDC 1.1 + JSR-82 trong `bb-client/` cho Bluetooth (ECJ + ProGuard `-microedition` + rapc).
 - AGP `9.4.1`, Gradle `9.8.2`, `compileSdk 37`, `targetSdk 36`, `minSdk 24`, JDK 21.
 - Bản quyền: mã nguồn Apache-2.0; dữ liệu bản đồ © OpenStreetMap contributors (ODbL) theo Organic Maps binary data license.

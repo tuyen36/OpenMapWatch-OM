@@ -6,6 +6,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,6 +19,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
+import java.io.DataOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStream
@@ -24,6 +28,8 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -38,9 +44,26 @@ data class CompanionState(
     val footer: String = "",
 )
 
+/** Ảnh chụp nhất quán của HUD + JPEG tại cùng thời điểm, dùng cho frame Bluetooth. */
+data class CompanionSnapshot(
+    val state: CompanionState,
+    val jpeg: ByteArray?,
+    val jpegAt: Long,
+)
+
+/** Trạng thái kênh Bluetooth SPP của màn hình phụ. */
+enum class CompanionBluetoothState {
+    OFF,
+    NO_PERMISSION,
+    UNSUPPORTED,
+    LISTENING,
+    CONNECTED,
+    ERROR,
+}
+
 /**
  * Cầu nối trạng thái + ảnh bản đồ giữa MainActivity (chụp MapView bằng PixelCopy) và
- * CompanionScreenService (HTTP server cho BlackBerry 9800 / trình duyệt cũ).
+ * CompanionScreenService (HTTP server + Bluetooth SPP cho BlackBerry 9800).
  */
 object CompanionScreen {
     const val PREFERRED_PORT = 8080
@@ -65,7 +88,20 @@ object CompanionScreen {
     @Volatile
     var mapJpegAt: Long = 0L
 
+    @Volatile
+    var bluetoothState: CompanionBluetoothState = CompanionBluetoothState.OFF
+
+    @Volatile
+    var bluetoothClientName: String? = null
+
+    @Volatile
+    var bluetoothError: String? = null
+
+    @Volatile
+    var bluetoothAdapterName: String? = null
+
     /** Chỉ tăng version khi nội dung hiển thị thực sự thay đổi. */
+    @Synchronized
     fun publish(navigating: Boolean, instruction: String, detail: String, footer: String) {
         val cur = state
         if (cur.version > 0 && cur.navigating == navigating && cur.instruction == instruction &&
@@ -80,6 +116,38 @@ object CompanionScreen {
             detail = detail,
             footer = footer,
         )
+    }
+
+    @Synchronized
+    fun updateMapJpeg(bytes: ByteArray) {
+        mapJpeg = bytes
+        mapJpegAt = System.currentTimeMillis()
+    }
+
+    @Synchronized
+    fun clearMap() {
+        mapJpeg = null
+        mapJpegAt = 0L
+    }
+
+    @Synchronized
+    fun snapshot(): CompanionSnapshot = CompanionSnapshot(state, mapJpeg, mapJpegAt)
+
+    fun bluetoothStatusText(context: Context): String {
+        return when (bluetoothState) {
+            CompanionBluetoothState.OFF -> context.getString(R.string.companion_bt_status_off)
+            CompanionBluetoothState.NO_PERMISSION -> context.getString(R.string.companion_bt_status_no_permission)
+            CompanionBluetoothState.UNSUPPORTED -> context.getString(R.string.companion_bt_status_unsupported)
+            CompanionBluetoothState.LISTENING -> context.getString(R.string.companion_bt_status_listening)
+            CompanionBluetoothState.CONNECTED -> context.getString(
+                R.string.companion_bt_status_connected,
+                bluetoothClientName ?: context.getString(R.string.companion_bt_client_default),
+            )
+            CompanionBluetoothState.ERROR -> context.getString(
+                R.string.companion_bt_status_error,
+                bluetoothError ?: context.getString(R.string.companion_error_unknown),
+            )
+        }
     }
 
     /** Danh sách URL để mở trên trình duyệt của điện thoại BlackBerry / máy khác cùng mạng. */
@@ -122,6 +190,17 @@ class CompanionScreenService : Service() {
     @Volatile
     private var serverSocket: ServerSocket? = null
 
+    @Volatile
+    private var bluetoothServerSocket: BluetoothServerSocket? = null
+
+    @Volatile
+    private var bluetoothClientSocket: BluetoothSocket? = null
+
+    @Volatile
+    private var bluetoothThread: Thread? = null
+
+    private val bluetoothLock = Any()
+
     private val activeClients = AtomicInteger(0)
 
     override fun onCreate() {
@@ -135,23 +214,30 @@ class CompanionScreenService : Service() {
             return START_NOT_STICKY
         }
         startForegroundCompat()
-        if (CompanionScreen.running) {
+        if (intent?.action == ACTION_RETRY_BLUETOOTH && CompanionScreen.running) {
+            startBluetoothServer()
             updateNotification()
             return START_NOT_STICKY
         }
-        CompanionScreen.mapJpeg = null
-        CompanionScreen.mapJpegAt = 0L
+        if (CompanionScreen.running) {
+            startBluetoothServer()
+            updateNotification()
+            return START_NOT_STICKY
+        }
+        CompanionScreen.clearMap()
         startServer()
         if (!CompanionScreen.running) {
             // Không bind được cổng HTTP.
             stopSelf()
             return START_NOT_STICKY
         }
+        startBluetoothServer()
         updateNotification()
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        stopBluetoothServer()
         try {
             serverSocket?.close()
         } catch (e: Exception) {
@@ -160,8 +246,11 @@ class CompanionScreenService : Service() {
         serverSocket = null
         CompanionScreen.running = false
         CompanionScreen.port = 0
-        CompanionScreen.mapJpeg = null
-        CompanionScreen.mapJpegAt = 0L
+        CompanionScreen.clearMap()
+        CompanionScreen.bluetoothState = CompanionBluetoothState.OFF
+        CompanionScreen.bluetoothClientName = null
+        CompanionScreen.bluetoothError = null
+        CompanionScreen.bluetoothAdapterName = null
         super.onDestroy()
     }
 
@@ -226,10 +315,11 @@ class CompanionScreenService : Service() {
         )
         val url = CompanionScreen.urls().firstOrNull()
             ?: "http://<ip>:${CompanionScreen.port}/"
+        val bluetooth = CompanionScreen.bluetoothStatusText(this)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_companion_notif)
             .setContentTitle(getString(R.string.companion_running_title))
-            .setContentText(getString(R.string.companion_notification_text, url))
+            .setContentText(getString(R.string.companion_notification_text, url, bluetooth))
             .setContentIntent(openIntent)
             .addAction(0, getString(R.string.companion_stop), stopIntent)
             .setOngoing(true)
@@ -246,6 +336,310 @@ class CompanionScreenService : Service() {
         } catch (e: Exception) {
             // Android 13+ có thể chưa có quyền POST_NOTIFICATIONS; service vẫn chạy.
         }
+    }
+
+    // =====================================================================
+    //  BLUETOOTH SPP SERVER (cho ứng dụng OpenMapWatch BB trên BlackBerry 9800)
+    // =====================================================================
+
+    private fun hasBluetoothConnectPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        return ContextCompat.checkSelfPermission(
+            this, android.Manifest.permission.BLUETOOTH_CONNECT,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun startBluetoothServer() {
+        synchronized(bluetoothLock) {
+            if (bluetoothServerSocket != null) return
+            if (!hasBluetoothConnectPermission()) {
+                CompanionScreen.bluetoothState = CompanionBluetoothState.NO_PERMISSION
+                CompanionScreen.bluetoothError = null
+                return
+            }
+            val manager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val adapter = manager?.adapter
+            if (adapter == null) {
+                CompanionScreen.bluetoothState = CompanionBluetoothState.UNSUPPORTED
+                CompanionScreen.bluetoothError = null
+                return
+            }
+            CompanionScreen.bluetoothAdapterName = try {
+                adapter.name
+            } catch (e: SecurityException) {
+                null
+            }
+            val enabled = try {
+                adapter.isEnabled
+            } catch (e: SecurityException) {
+                false
+            }
+            if (!enabled) {
+                CompanionScreen.bluetoothState = CompanionBluetoothState.OFF
+                CompanionScreen.bluetoothError = null
+                return
+            }
+            val server = try {
+                adapter.listenUsingRfcommWithServiceRecord(BLUETOOTH_SERVICE_NAME, SPP_UUID)
+            } catch (e: SecurityException) {
+                CompanionScreen.bluetoothState = CompanionBluetoothState.NO_PERMISSION
+                CompanionScreen.bluetoothError = e.message
+                return
+            } catch (e: Exception) {
+                CompanionScreen.bluetoothState = CompanionBluetoothState.ERROR
+                CompanionScreen.bluetoothError = e.message ?: e.javaClass.simpleName
+                return
+            }
+            bluetoothServerSocket = server
+            CompanionScreen.bluetoothState = CompanionBluetoothState.LISTENING
+            CompanionScreen.bluetoothClientName = null
+            CompanionScreen.bluetoothError = null
+            val thread = Thread({ bluetoothAcceptLoop(server) }, "companion-bt-accept")
+            thread.isDaemon = true
+            bluetoothThread = thread
+            thread.start()
+        }
+    }
+
+    private fun stopBluetoothServer() {
+        synchronized(bluetoothLock) {
+            val server = bluetoothServerSocket
+            bluetoothServerSocket = null
+            val client = bluetoothClientSocket
+            bluetoothClientSocket = null
+            bluetoothThread = null
+            try {
+                server?.close()
+            } catch (e: Exception) {
+                // Bỏ qua.
+            }
+            try {
+                client?.close()
+            } catch (e: Exception) {
+                // Bỏ qua.
+            }
+            CompanionScreen.bluetoothState = CompanionBluetoothState.OFF
+            CompanionScreen.bluetoothClientName = null
+            CompanionScreen.bluetoothError = null
+        }
+    }
+
+    private fun bluetoothAcceptLoop(server: BluetoothServerSocket) {
+        try {
+            while (true) {
+                if (bluetoothServerSocket !== server) break
+                val client = try {
+                    server.accept()
+                } catch (e: IOException) {
+                    if (bluetoothServerSocket !== server) break
+                    // Bluetooth có thể vừa bị tắt hoặc lỗi tạm thời.
+                    val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+                    val enabled = try {
+                        adapter?.isEnabled == true
+                    } catch (e2: SecurityException) {
+                        false
+                    }
+                    if (!enabled) {
+                        synchronized(bluetoothLock) {
+                            if (bluetoothServerSocket === server) {
+                                bluetoothServerSocket = null
+                                try {
+                                    server.close()
+                                } catch (ignored: Exception) {
+                                    // Bỏ qua.
+                                }
+                                CompanionScreen.bluetoothState = CompanionBluetoothState.OFF
+                                CompanionScreen.bluetoothClientName = null
+                            }
+                        }
+                        break
+                    }
+                    try {
+                        Thread.sleep(500)
+                    } catch (e2: InterruptedException) {
+                        break
+                    }
+                    continue
+                } catch (e: Exception) {
+                    if (bluetoothServerSocket !== server) break
+                    synchronized(bluetoothLock) {
+                        if (bluetoothServerSocket === server) {
+                            bluetoothServerSocket = null
+                            try {
+                                server.close()
+                            } catch (ignored: Exception) {
+                                // Bỏ qua.
+                            }
+                            CompanionScreen.bluetoothState = CompanionBluetoothState.ERROR
+                            CompanionScreen.bluetoothError = e.message ?: e.javaClass.simpleName
+                            CompanionScreen.bluetoothClientName = null
+                        }
+                    }
+                    break
+                }
+                if (bluetoothServerSocket !== server) {
+                    try {
+                        client.close()
+                    } catch (e: Exception) {
+                        // Bỏ qua.
+                    }
+                    break
+                }
+                var accepted = false
+                synchronized(bluetoothLock) {
+                    if (bluetoothServerSocket === server) {
+                        bluetoothClientSocket = client
+                        CompanionScreen.bluetoothState = CompanionBluetoothState.CONNECTED
+                        CompanionScreen.bluetoothClientName = try {
+                            client.remoteDevice?.name
+                        } catch (e: SecurityException) {
+                            null
+                        }
+                        CompanionScreen.bluetoothError = null
+                        accepted = true
+                    }
+                }
+                if (!accepted) {
+                    try {
+                        client.close()
+                    } catch (e: Exception) {
+                        // Bỏ qua.
+                    }
+                    break
+                }
+                updateNotification()
+                try {
+                    handleBluetoothClient(client)
+                } finally {
+                    synchronized(bluetoothLock) {
+                        if (bluetoothClientSocket === client) bluetoothClientSocket = null
+                        try {
+                            client.close()
+                        } catch (e: Exception) {
+                            // Bỏ qua.
+                        }
+                        if (bluetoothServerSocket === server) {
+                            CompanionScreen.bluetoothState = CompanionBluetoothState.LISTENING
+                            CompanionScreen.bluetoothClientName = null
+                        }
+                    }
+                    updateNotification()
+                }
+            }
+        } finally {
+            synchronized(bluetoothLock) {
+                if (bluetoothServerSocket === server) {
+                    bluetoothServerSocket = null
+                    try {
+                        server.close()
+                    } catch (e: Exception) {
+                        // Bỏ qua.
+                    }
+                    if (CompanionScreen.bluetoothState != CompanionBluetoothState.OFF) {
+                        CompanionScreen.bluetoothState = CompanionBluetoothState.ERROR
+                        if (CompanionScreen.bluetoothError == null) {
+                            CompanionScreen.bluetoothError = getString(R.string.companion_error_unknown)
+                        }
+                    }
+                    CompanionScreen.bluetoothClientName = null
+                }
+            }
+        }
+    }
+
+    private fun handleBluetoothClient(client: BluetoothSocket) {
+        val socket = client
+        val closed = AtomicBoolean(false)
+        // BB không gửi dữ liệu ngược lại; đọc để phát hiện kết nối bị đóng.
+        val monitor = Thread({
+            try {
+                val input = socket.inputStream
+                while (input.read() != -1) {
+                    // Bỏ qua byte nếu BB có gửi.
+                }
+            } catch (e: Exception) {
+                // Kết nối đã đóng.
+            } finally {
+                closed.set(true)
+                try {
+                    socket.close()
+                } catch (e: Exception) {
+                    // Bỏ qua.
+                }
+            }
+        }, "companion-bt-monitor")
+        monitor.isDaemon = true
+        monitor.start()
+        try {
+            val out = DataOutputStream(BufferedOutputStream(socket.outputStream, 16 * 1024))
+            var lastVersion = Long.MIN_VALUE
+            var lastJpegAt = Long.MIN_VALUE
+            while (!closed.get()) {
+                val snap = CompanionScreen.snapshot()
+                if (snap.state.version != lastVersion || snap.jpegAt != lastJpegAt) {
+                    // Gộp thay đổi HUD + ảnh đến gần nhau trong cùng một frame.
+                    if (lastVersion != Long.MIN_VALUE) {
+                        try {
+                            Thread.sleep(60)
+                        } catch (e: InterruptedException) {
+                            break
+                        }
+                        if (closed.get()) break
+                    }
+                    val latest = CompanionScreen.snapshot()
+                    writeBluetoothFrame(out, latest)
+                    out.flush()
+                    lastVersion = latest.state.version
+                    lastJpegAt = latest.jpegAt
+                } else {
+                    try {
+                        Thread.sleep(100)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // BB ngắt kết nối hoặc socket bị đóng.
+        } finally {
+            closed.set(true)
+            try {
+                socket.close()
+            } catch (e: Exception) {
+                // Bỏ qua.
+            }
+        }
+    }
+
+    /**
+     * Frame nhị phân gửi qua Bluetooth SPP (big-endian):
+     * "OMW1" | int instructionLen | int detailLen | int footerLen | int jpegLen
+     * | instruction UTF-8 | detail UTF-8 | footer UTF-8 | JPEG bytes.
+     * jpegLen = 0 nghĩa là chưa có ảnh mới (BB giữ ảnh cũ nếu đã có).
+     */
+    private fun writeBluetoothFrame(out: DataOutputStream, snap: CompanionSnapshot) {
+        val ins = utf8Limited(snap.state.instruction, MAX_BT_TEXT_BYTES)
+        val det = utf8Limited(snap.state.detail, MAX_BT_TEXT_BYTES)
+        val ftr = utf8Limited(snap.state.footer, MAX_BT_TEXT_BYTES)
+        val jpeg = snap.jpeg?.takeIf { it.isNotEmpty() && it.size <= MAX_BT_JPEG_BYTES }
+        val jpegLen = jpeg?.size ?: 0
+        out.write(FRAME_MAGIC)
+        out.writeInt(ins.size)
+        out.writeInt(det.size)
+        out.writeInt(ftr.size)
+        out.writeInt(jpegLen)
+        out.write(ins)
+        out.write(det)
+        out.write(ftr)
+        if (jpeg != null) out.write(jpeg)
+    }
+
+    private fun utf8Limited(text: String, maxBytes: Int): ByteArray {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        if (bytes.size <= maxBytes) return bytes
+        var end = maxBytes
+        while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) end--
+        return bytes.copyOf(end)
     }
 
     // =====================================================================
@@ -463,9 +857,16 @@ class CompanionScreenService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.tuyen36.openmapwatch.om.action.STOP_COMPANION"
+        const val ACTION_RETRY_BLUETOOTH = "com.tuyen36.openmapwatch.om.action.RETRY_COMPANION_BLUETOOTH"
 
         private const val CHANNEL_ID = "companion_screen"
         private const val NOTIFICATION_ID = 4201
         private const val MAX_HTTP_CLIENTS = 8
+
+        private const val BLUETOOTH_SERVICE_NAME = "OpenMapWatch OM"
+        private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+        private val FRAME_MAGIC = "OMW1".toByteArray(Charsets.US_ASCII)
+        private const val MAX_BT_TEXT_BYTES = 1024
+        private const val MAX_BT_JPEG_BYTES = 512 * 1024
     }
 }
