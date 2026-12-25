@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenMapWatch OM</string>
+    <string name="hint_basic">Bản đồ ngoại tuyến Organic Maps — chạm vào địa điểm để xem</string>
+    <string name="my_position">Vị trí của tôi</string>
+    <string name="zoom_in">Phóng to</string>
+    <string name="zoom_out">Thu nhỏ</string>
+    <string name="location_denied">Chưa có quyền vị trí — không thể hiện vị trí</string>
+    <string name="location_services_off">Định vị đang tắt — hãy bật GPS để hiện vị trí</string>
+    <string name="init_failed">Không khởi tạo được Organic Maps: %1$s</string>
+    <string name="unsupported_graphics">Thiết bị không khởi tạo được bộ vẽ bản đồ (cần OpenGL ES 3.0)</string>
+</resources>
