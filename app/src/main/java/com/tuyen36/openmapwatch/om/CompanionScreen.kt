@@ -227,7 +227,7 @@ class CompanionScreenService : Service() {
         val url = CompanionScreen.urls().firstOrNull()
             ?: "http://<ip>:${CompanionScreen.port}/"
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_companion)
+            .setSmallIcon(R.drawable.ic_companion_notif)
             .setContentTitle(getString(R.string.companion_running_title))
             .setContentText(getString(R.string.companion_notification_text, url))
             .setContentIntent(openIntent)
