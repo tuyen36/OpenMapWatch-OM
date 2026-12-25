@@ -49,6 +49,15 @@
             android:layout_marginTop="8dp"
             android:contentDescription="@string/search_maps"
             app:srcCompat="@drawable/ic_download" />
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/btn_companion"
+            style="?attr/floatingActionButtonSmallStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:contentDescription="@string/btn_companion"
+            app:srcCompat="@drawable/ic_companion" />
     </LinearLayout>
 
     <LinearLayout

@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Quyền vị trí, mạng, bộ nhớ do SDK Organic Maps khai báo và được merge tự động.
-         Các quyền bổ sung (foreground service, thông báo...) sẽ thêm ở bước màn hình phụ. -->
+    <!-- Quyền vị trí, mạng, bộ nhớ do SDK Organic Maps khai báo và được merge tự động. -->
+
+    <!-- Màn hình phụ: foreground service + thông báo (Android 13+) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Android 11+: cho phép tìm engine TextToSpeech đã cài trên máy. -->
     <queries>
@@ -29,6 +34,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Màn hình phụ: HTTP server + ảnh bản đồ cho trình duyệt điện thoại cũ (BB 9800) -->
+        <service
+            android:name=".CompanionScreenService"
+            android:exported="false"
+            android:foregroundServiceType="location|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local HTTP map display for companion device" />
+        </service>
     </application>
 
 </manifest>

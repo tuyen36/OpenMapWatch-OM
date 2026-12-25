@@ -2,10 +2,22 @@ package com.tuyen36.openmapwatch.om
 
 import android.Manifest
 import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.location.Location
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.format.Formatter
+import android.util.Log
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -25,6 +37,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.os.BundleCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -32,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import app.organicmaps.sdk.Framework
 import app.organicmaps.sdk.Map as OMMap
 import app.organicmaps.sdk.MapController
+import app.organicmaps.sdk.MapView as OMMapView
 import app.organicmaps.sdk.MapRenderingListener
 import app.organicmaps.sdk.MapStyle
 import app.organicmaps.sdk.OrganicMaps
@@ -58,8 +72,10 @@ import app.organicmaps.sdk.util.Config
 import app.organicmaps.sdk.util.Distance
 import app.organicmaps.sdk.widget.placepage.PlacePageData
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.snackbar.Snackbar
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -91,6 +107,7 @@ class MainActivity :
     RoutingController.Container {
 
     private lateinit var organicMaps: OrganicMaps
+    private lateinit var mapView: OMMapView
     private var mapController: MapController? = null
     private val onMapsReady = Runnable {
         if (!isFinishing && !isDestroyed && mapController == null) onCoreInitialized()
@@ -159,6 +176,45 @@ class MainActivity :
     private var ttsConfigured = false
     private var configuringTts = false
     private val ttsStateListener = Runnable { onTtsStateChanged() }
+
+    // --- Màn hình phụ (HTTP cho BlackBerry 9800 / trình duyệt cũ) ---
+    private val companionHandler = Handler(Looper.getMainLooper())
+    private var companionDialogRunnable: Runnable? = null
+    private var companionDialogAttempt = 0
+    private var captureRunning = false
+    private var captureInFlight = false
+    private var lastCaptureAt = 0L
+    private var lastCaptureVersion = -1L
+
+    private val notificationPermissionRequest =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* Không bắt buộc */ }
+
+    // Chụp MapView (SurfaceView) bằng PixelCopy theo nhịp, nén JPEG 480×360 cho /map.jpg.
+    private val captureRunnable = object : Runnable {
+        override fun run() {
+            if (!captureRunning) return
+            // Nếu service bị tắt từ thông báo, nhả cờ giữ màn hình sáng.
+            updateKeepScreenOn()
+            if (!CompanionScreen.running) {
+                captureRunning = false
+                return
+            }
+            val now = SystemClock.uptimeMillis()
+            val navigating = searchReady && routing.isNavigating
+            val minSpacing = if (navigating) CAPTURE_NAV_MIN_MS else CAPTURE_IDLE_MIN_MS
+            val maxAge = if (navigating) CAPTURE_NAV_MAX_MS else CAPTURE_IDLE_MAX_MS
+            val version = CompanionScreen.state.version
+            if (!captureInFlight && now - lastCaptureAt >= minSpacing &&
+                (version != lastCaptureVersion || now - lastCaptureAt >= maxAge)
+            ) {
+                lastCaptureVersion = version
+                lastCaptureAt = now
+                captureInFlight = true
+                captureMapFrame()
+            }
+            companionHandler.postDelayed(this, CAPTURE_TICK_MS)
+        }
+    }
 
     private val locationPermissionsRequest =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions(), ::onLocationPermissionsResult)
@@ -232,8 +288,9 @@ class MainActivity :
         setContentView(R.layout.activity_main)
 
         // MapController gắn MapView với vòng đời activity và quản lý rendering engine.
+        mapView = findViewById(R.id.map)
         val controller =
-            MapController(findViewById(R.id.map), organicMaps.locationHelper, this, ::onUnsupportedGraphics, false)
+            MapController(mapView, organicMaps.locationHelper, this, ::onUnsupportedGraphics, false)
         lifecycle.addObserver(controller)
         mapController = controller
 
@@ -244,6 +301,7 @@ class MainActivity :
         findViewById<View>(R.id.zoom_out).setOnClickListener { OMMap.zoomOut() }
         findViewById<View>(R.id.btn_search).setOnClickListener { openPlacesDialog() }
         findViewById<View>(R.id.btn_maps).setOnClickListener { openMapsDialog() }
+        findViewById<View>(R.id.btn_companion).setOnClickListener { onCompanionClicked() }
         bindRouteUi()
 
         // Bản đồ vẽ full màn hình: đẩy widget (la bàn, thước tỉ lệ, bản quyền) và nút ra khỏi system bar.
@@ -317,6 +375,8 @@ class MainActivity :
             resumeLocation()
             processPendingLocationResult()
         }
+        if (CompanionScreen.running) startCaptureLoop()
+        updateKeepScreenOn()
     }
 
     @Suppress("DEPRECATION") // WindowManager cung cấp display của activity trên API 21+ trước khi view gắn vào window.
@@ -328,6 +388,7 @@ class MainActivity :
     }
 
     override fun onPause() {
+        stopCaptureLoop()
         if (mapController != null) {
             organicMaps.sensorHelper.removeListener(this)
             organicMaps.locationHelper.removeListener(this)
@@ -339,6 +400,10 @@ class MainActivity :
         TtsPlayer.removeStateChangedListener(ttsStateListener)
         if (searchReady) unsubscribeSearch()
         super.onStop()
+        // Màn hình phụ cần MapView đang vẽ nên chỉ chạy khi app ở foreground: rời app thì tắt server.
+        if (CompanionScreen.running) {
+            stopService(Intent(this, CompanionScreenService::class.java))
+        }
         // Tiết kiệm pin khi app ở nền.
         if (mapController != null && !isChangingConfigurations) {
             organicMaps.locationHelper.stop()
@@ -346,6 +411,10 @@ class MainActivity :
     }
 
     override fun onDestroy() {
+        companionHandler.removeCallbacksAndMessages(null)
+        if (CompanionScreen.running) {
+            stopService(Intent(this, CompanionScreenService::class.java))
+        }
         super.onDestroy()
         placesDialog?.dismiss()
         mapsDialog?.dismiss()
@@ -963,7 +1032,7 @@ class MainActivity :
         clearRouteBuildState()
         origin = null
         destination = null
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        updateKeepScreenOn()
         TtsPlayer.INSTANCE.stop()
         updateRouteUi()
     }
@@ -986,6 +1055,7 @@ class MainActivity :
                 findViewById<View>(R.id.map_buttons).visibility = View.VISIBLE
                 routePanel.post { updateMapWidgetOffset() }
             }
+            publishCompanionState()
             return
         }
 
@@ -1064,6 +1134,7 @@ class MainActivity :
             else -> ""
         }
         updateVoiceButton()
+        publishCompanionState()
     }
 
     private fun routeBuildErrorText(code: Int, missing: List<String>): String = when (code) {
@@ -1115,6 +1186,7 @@ class MainActivity :
         )
         val currentStreet = info.currentStreet?.trim().orEmpty()
         routeNavCurrent.text = if (currentStreet.isNotEmpty()) getString(R.string.nav_current_street, currentStreet) else ""
+        publishCompanionState()
     }
 
     private fun showNavigationWaiting() {
@@ -1123,6 +1195,7 @@ class MainActivity :
         routeNavInstruction.text = getString(R.string.route_nav_waiting_gps)
         routeNavSummary.text = ""
         routeNavCurrent.text = ""
+        publishCompanionState()
     }
 
     private fun navigationInstructionText(info: RoutingInfo, isPedestrian: Boolean): String {
@@ -1212,7 +1285,7 @@ class MainActivity :
     /** Xử lý khi lộ trình/dẫn đường kết thúc (đến nơi, người dùng dừng, hoặc hủy lập lộ trình). */
     private fun handleRouteEnded() {
         val arrived = arrivalPending
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        updateKeepScreenOn()
         if (!arrived) TtsPlayer.INSTANCE.stop()
         clearRouteBuildState()
         routeMessage = if (arrived) R.string.route_arrived else R.string.route_stopped
@@ -1228,11 +1301,7 @@ class MainActivity :
     }
 
     override fun showNavigation(show: Boolean) {
-        if (show) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
+        updateKeepScreenOn()
         updateRouteUi()
     }
 
@@ -1278,7 +1347,7 @@ class MainActivity :
     }
 
     override fun onNavigationStartFailed() {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        updateKeepScreenOn()
         buildError = null
         routeMessage = R.string.route_nav_start_failed
         updateRouteUi()
@@ -1353,6 +1422,263 @@ class MainActivity :
         }
         TtsPlayer.setEnabled(state == TtsPlayer.State.READY_OFF)
         updateVoiceButton()
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Màn hình phụ: HTTP server cho BB 9800 / trình duyệt cũ + chụp MapView bằng PixelCopy
+    // ---------------------------------------------------------------------------------------------
+
+    /** Giữ màn hình sáng khi đang dẫn đường hoặc đang bật màn hình phụ (cần MapView vẽ để chụp ảnh). */
+    private fun updateKeepScreenOn() {
+        val keepOn = CompanionScreen.running || (searchReady && routing.isNavigating)
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    /** Đẩy nội dung HUD hiện tại (hướng dẫn rẽ / trạng thái lộ trình) sang server màn hình phụ. */
+    private fun publishCompanionState() {
+        if (!::routeNavInstruction.isInitialized || !::routeNavSummary.isInitialized) return
+        val navigating = searchReady && routing.isNavigating
+        val instruction: String
+        val detail: String
+        val footer: String
+        if (navigating) {
+            instruction = routeNavInstruction.text?.toString().orEmpty()
+                .ifBlank { getString(R.string.route_nav_waiting_gps) }
+            val turnDistance = routeNavDistance.text?.toString().orEmpty()
+            val summary = routeNavSummary.text?.toString().orEmpty()
+            detail = listOf(turnDistance, summary).filter { it.isNotBlank() }.joinToString(" • ")
+            footer = routeNavCurrent.text?.toString().orEmpty()
+                .ifBlank { getString(R.string.companion_footer_ready) }
+        } else {
+            instruction = destination?.let { point ->
+                if (point.isMyPosition) {
+                    getString(R.string.my_position)
+                } else {
+                    point.title?.takeIf { it.isNotBlank() }
+                        ?: String.format(Locale.US, "%.5f, %.5f", point.lat, point.lon)
+                }
+            } ?: getString(R.string.app_name)
+            detail = if (::routePanel.isInitialized && routePanel.visibility == View.VISIBLE) {
+                routeStatus.text?.toString().orEmpty().ifBlank { getString(R.string.route_starting) }
+            } else {
+                getString(R.string.companion_idle_detail)
+            }
+            footer = if (organicMaps.locationHelper.myPosition != null) {
+                getString(R.string.companion_footer_ready)
+            } else {
+                getString(R.string.companion_footer_no_location)
+            }
+        }
+        CompanionScreen.publish(navigating, instruction, detail, footer)
+    }
+
+    private fun onCompanionClicked() {
+        if (CompanionScreen.running) {
+            startCaptureLoop()
+            showCompanionDialog()
+            return
+        }
+        CompanionScreen.lastError = null
+        requestNotificationPermissionIfNeeded()
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, CompanionScreenService::class.java))
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                getString(R.string.companion_start_failed, e.message ?: getString(R.string.companion_error_unknown)),
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        companionDialogAttempt = 0
+        scheduleCompanionDialog()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                notificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (e: Exception) {
+                // Không bắt buộc — service vẫn chạy dù chưa có quyền thông báo.
+            }
+        }
+    }
+
+    /** Đợi service mở cổng HTTP xong (thường < 100ms) rồi mới hiện hộp thoại URL. */
+    private fun scheduleCompanionDialog() {
+        companionDialogRunnable?.let { companionHandler.removeCallbacks(it) }
+        val attempt = companionDialogAttempt
+        val runnable = Runnable {
+            if (isFinishing || isDestroyed) return@Runnable
+            if (!CompanionScreen.running && CompanionScreen.lastError == null &&
+                attempt < COMPANION_DIALOG_MAX_ATTEMPTS
+            ) {
+                companionDialogAttempt = attempt + 1
+                scheduleCompanionDialog()
+                return@Runnable
+            }
+            if (CompanionScreen.running) {
+                publishCompanionState()
+                startCaptureLoop()
+            }
+            showCompanionDialog()
+        }
+        companionDialogRunnable = runnable
+        companionHandler.postDelayed(
+            runnable,
+            if (attempt == 0) COMPANION_DIALOG_DELAY_MS else COMPANION_DIALOG_RETRY_MS,
+        )
+    }
+
+    private fun showCompanionDialog() {
+        if (isFinishing || isDestroyed) return
+        if (!CompanionScreen.running) {
+            val error = CompanionScreen.lastError ?: getString(R.string.companion_error_unknown)
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.companion_dialog_title_error)
+                .setMessage(getString(R.string.companion_start_failed, error))
+                .setPositiveButton(R.string.offline_close, null)
+                .show()
+            return
+        }
+        updateKeepScreenOn()
+        val urls = CompanionScreen.urls()
+        val message = if (urls.isEmpty()) {
+            getString(R.string.companion_dialog_no_network)
+        } else {
+            getString(R.string.companion_dialog_message, urls.joinToString("\n"))
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.companion_dialog_title_on)
+            .setMessage(message)
+            .setPositiveButton(R.string.offline_close, null)
+            .setNegativeButton(R.string.companion_stop) { _, _ -> stopCompanionScreen() }
+            .show()
+    }
+
+    private fun stopCompanionScreen() {
+        stopService(Intent(this, CompanionScreenService::class.java))
+        stopCaptureLoop()
+        CompanionScreen.running = false
+        CompanionScreen.port = 0
+        updateKeepScreenOn()
+        Toast.makeText(this, R.string.companion_stopped, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun startCaptureLoop() {
+        if (captureRunning || !CompanionScreen.running || !::mapView.isInitialized) return
+        captureRunning = true
+        captureInFlight = false
+        lastCaptureAt = 0L
+        lastCaptureVersion = -1L
+        companionHandler.removeCallbacks(captureRunnable)
+        companionHandler.post(captureRunnable)
+    }
+
+    private fun stopCaptureLoop() {
+        captureRunning = false
+        companionHandler.removeCallbacks(captureRunnable)
+    }
+
+    private fun captureMapFrame() {
+        if (!CompanionScreen.running || !::mapView.isInitialized) {
+            captureInFlight = false
+            return
+        }
+        val w = mapView.width
+        val h = mapView.height
+        if (w <= 0 || h <= 0) {
+            failCapture()
+            captureInFlight = false
+            return
+        }
+        // Chụp toàn bộ surface theo đúng tỉ lệ màn hình (tối đa 960px cạnh dài) rồi tự cắt 4:3.
+        val scale = CAPTURE_SOURCE_MAX_PX.toFloat() / maxOf(w, h).toFloat()
+        val copyW = (w * scale).toInt().coerceAtLeast(4)
+        val copyH = (h * scale).toInt().coerceAtLeast(4)
+        val source = try {
+            Bitmap.createBitmap(copyW, copyH, Bitmap.Config.ARGB_8888)
+        } catch (e: Exception) {
+            Log.w(TAG, "capture: cannot allocate bitmap", e)
+            failCapture()
+            captureInFlight = false
+            return
+        }
+        try {
+            PixelCopy.request(mapView, source, { result ->
+                if (result == PixelCopy.SUCCESS) {
+                    publishCapturedFrame(source)
+                } else {
+                    // Surface chưa có khung hình (vd. mới resume): thử lại ở nhịp kế tiếp.
+                    Log.w(TAG, "PixelCopy failed: $result")
+                    source.recycle()
+                    failCapture()
+                }
+                captureInFlight = false
+            }, companionHandler)
+        } catch (e: Exception) {
+            Log.w(TAG, "PixelCopy request failed", e)
+            source.recycle()
+            failCapture()
+            captureInFlight = false
+        }
+    }
+
+    private fun failCapture() {
+        // Đặt lại mốc để captureRunnable thử lại ngay ở tick kế tiếp (300ms).
+        lastCaptureAt = 0L
+        lastCaptureVersion = -1L
+    }
+
+    private fun publishCapturedFrame(source: Bitmap) {
+        try {
+            val srcW = source.width
+            val srcH = source.height
+            if (srcW <= 0 || srcH <= 0) return
+            // Cắt vùng giữa theo tỉ lệ 4:3 (480×360) để ảnh không bị méo.
+            val cropW: Int
+            val cropH: Int
+            if (srcW * 3 > srcH * 4) {
+                cropH = srcH
+                cropW = (srcH * 4 / 3).coerceAtMost(srcW)
+            } else {
+                cropW = srcW
+                cropH = (srcW * 3 / 4).coerceAtMost(srcH)
+            }
+            val left = (srcW - cropW) / 2
+            val top = (srcH - cropH) / 2
+            val frame = Bitmap.createBitmap(CAPTURE_OUT_WIDTH, CAPTURE_OUT_HEIGHT, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(frame)
+                val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(
+                    source,
+                    Rect(left, top, left + cropW, top + cropH),
+                    Rect(0, 0, CAPTURE_OUT_WIDTH, CAPTURE_OUT_HEIGHT),
+                    paint,
+                )
+                val out = ByteArrayOutputStream(64 * 1024)
+                frame.compress(Bitmap.CompressFormat.JPEG, CAPTURE_JPEG_QUALITY, out)
+                val bytes = out.toByteArray()
+                if (CompanionScreen.running && bytes.isNotEmpty()) {
+                    CompanionScreen.mapJpeg = bytes
+                    CompanionScreen.mapJpegAt = System.currentTimeMillis()
+                }
+            } finally {
+                frame.recycle()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "capture: encode failed", e)
+        } finally {
+            source.recycle()
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1499,5 +1825,24 @@ class MainActivity :
         closePlacePageOnBack.isEnabled = false
         placeSnackbar?.dismiss()
         placeSnackbar = null
+    }
+
+    companion object {
+        private const val TAG = "MainActivity"
+
+        // Màn hình phụ: nhịp chụp MapView + kích thước ảnh gửi sang BlackBerry 9800.
+        private const val CAPTURE_TICK_MS = 300L
+        private const val CAPTURE_NAV_MIN_MS = 900L
+        private const val CAPTURE_NAV_MAX_MS = 1200L
+        private const val CAPTURE_IDLE_MIN_MS = 1500L
+        private const val CAPTURE_IDLE_MAX_MS = 3000L
+        private const val CAPTURE_SOURCE_MAX_PX = 960
+        private const val CAPTURE_OUT_WIDTH = 480
+        private const val CAPTURE_OUT_HEIGHT = 360
+        private const val CAPTURE_JPEG_QUALITY = 72
+
+        private const val COMPANION_DIALOG_DELAY_MS = 700L
+        private const val COMPANION_DIALOG_RETRY_MS = 150L
+        private const val COMPANION_DIALOG_MAX_ATTEMPTS = 20
     }
 }

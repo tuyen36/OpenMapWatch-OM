@@ -18,8 +18,8 @@ android {
         applicationId = "com.tuyen36.openmapwatch.om"
         minSdk = providers.gradleProperty("propMinSdkVersion").get().toInt()
         targetSdk = providers.gradleProperty("propTargetSdkVersion").get().toInt()
-        versionCode = 3
-        versionName = "2.0-alpha3"
+        versionCode = 4
+        versionName = "2.0-alpha4"
     }
 
     compileOptions {
