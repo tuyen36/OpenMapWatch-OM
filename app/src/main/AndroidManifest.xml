@@ -4,6 +4,13 @@
     <!-- Quyền vị trí, mạng, bộ nhớ do SDK Organic Maps khai báo và được merge tự động.
          Các quyền bổ sung (foreground service, thông báo...) sẽ thêm ở bước màn hình phụ. -->
 
+    <!-- Android 11+: cho phép tìm engine TextToSpeech đã cài trên máy. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".OpenMapWatchApp"
         android:allowBackup="true"
