@@ -201,6 +201,23 @@ class MainActivity :
     private var configuringTts = false
     private val ttsStateListener = Runnable { onTtsStateChanged() }
 
+    // --- Dẫn đường nền / tắt màn hình ---
+    private val navHandler = Handler(Looper.getMainLooper())
+    private val navigationUpdateRunnable = Runnable { processNavigationUpdate() }
+    private val verifyNavigationServiceRunnable = Runnable {
+        // Nếu service không vào được foreground (bị hệ thống từ chối), quay lại giữ màn hình sáng.
+        if (searchReady && routing.isNavigating && navigationServiceStarted && !NavigationService.running) {
+            navigationServiceStarted = false
+            updateKeepScreenOn()
+        }
+    }
+    private var activityStarted = false
+    private var locationListenerAttached = false
+    // Nếu Activity được tạo lại khi đang dẫn đường nền, service vẫn đang chạy: tiếp quản thay vì khởi động lại.
+    private var navigationServiceStarted = NavigationService.running
+    private val navigationNotificationPermissionRequest =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     // --- Màn hình phụ (HTTP + Bluetooth SPP cho BlackBerry 9800) ---
     private val companionHandler = Handler(Looper.getMainLooper())
     private var companionDialogRunnable: Runnable? = null
@@ -446,6 +463,7 @@ class MainActivity :
 
     override fun onStart() {
         super.onStart()
+        activityStarted = true
         TtsPlayer.addStateChangedListener(ttsStateListener)
         if (searchReady) {
             subscribeSearch()
@@ -464,6 +482,12 @@ class MainActivity :
             retryCompanionBluetooth()
             startCaptureLoop()
         }
+        if (searchReady && routing.isNavigating) {
+            // Quay lại từ nền / màn hình tắt: đồng bộ ngay HUD với tiến độ hiện tại.
+            updateRouteUi()
+            val info = Framework.nativeGetRouteFollowingInfo() ?: routing.cachedRoutingInfo
+            if (info != null) updateNavigationViews(info)
+        }
         updateKeepScreenOn()
     }
 
@@ -471,42 +495,77 @@ class MainActivity :
     private fun resumeLocation() {
         organicMaps.sensorHelper.setRotation(windowManager.defaultDisplay.rotation)
         organicMaps.sensorHelper.addListener(this)
-        organicMaps.locationHelper.addListener(this)
+        attachLocationListener()
         organicMaps.locationHelper.resumeLocationInForeground()
+    }
+
+    /** Gắn listener vị trí một lần duy nhất (kể cả khi đang dẫn đường ở nền). */
+    private fun attachLocationListener() {
+        if (locationListenerAttached) return
+        organicMaps.locationHelper.addListener(this)
+        locationListenerAttached = true
+    }
+
+    private fun detachLocationListener() {
+        if (!locationListenerAttached) return
+        organicMaps.locationHelper.removeListener(this)
+        locationListenerAttached = false
     }
 
     override fun onPause() {
         stopCaptureLoop()
         if (mapController != null) {
             organicMaps.sensorHelper.removeListener(this)
-            organicMaps.locationHelper.removeListener(this)
+            // Khi đang dẫn đường: giữ listener vị trí để tiếp tục HUD/TTS lúc màn hình tắt hoặc app ở nền.
+            if (!routing.isNavigating) detachLocationListener()
         }
         super.onPause()
     }
 
     override fun onStop() {
+        activityStarted = false
+        val navigating = searchReady && routing.isNavigating
         TtsPlayer.removeStateChangedListener(ttsStateListener)
-        if (searchReady) unsubscribeSearch()
+        // Khi đang dẫn đường: không hủy đăng ký tìm kiếm / không detach routing để lộ trình tiếp tục chạy nền.
+        if (searchReady && !navigating) unsubscribeSearch()
         super.onStop()
         // Màn hình phụ cần MapView đang vẽ nên chỉ chạy khi app ở foreground: rời app thì tắt server.
         // Ngoại lệ: đang mở hộp thoại hệ thống (quyền / bật Bluetooth / tìm thấy) để không tự tắt giữa chừng.
         if (CompanionScreen.running && !companionPromptInFlight) {
             stopService(Intent(this, CompanionScreenService::class.java))
         }
-        // Tiết kiệm pin khi app ở nền.
-        if (mapController != null && !isChangingConfigurations) {
+        // Khi đang dẫn đường, NavigationService (foreground service location + wake lock) giữ việc định vị chạy tiếp.
+        if (mapController != null && !isChangingConfigurations && !navigating) {
             organicMaps.locationHelper.stop()
         }
     }
 
     override fun onDestroy() {
+        activityStarted = false
+        navHandler.removeCallbacksAndMessages(null)
         companionHandler.removeCallbacksAndMessages(null)
         if (::mapView.isInitialized) mapView.removeCallbacks(pendingLongPressTimeout)
         pendingLongPress = false
         pendingLongPressUntil = 0L
+        // Nếu Activity được tạo lại (vd. đổi cỡ chữ / kích thước hiển thị) khi đang dẫn đường:
+        // chuyển giao lộ trình cho Activity mới thay vì hủy; FGS + wake lock vẫn chạy liên tục.
+        val handoffNavigation = isChangingConfigurations && searchReady && routing.isNavigating
         if (CompanionScreen.running) {
             stopService(Intent(this, CompanionScreenService::class.java))
         }
+        if (searchReady) {
+            if (handoffNavigation) {
+                // Gỡ listener/container của instance cũ; Activity mới sẽ attach + restore và nhận GPS tiếp.
+                TtsPlayer.removeStateChangedListener(ttsStateListener)
+                detachLocationListener()
+                unsubscribeSearch()
+            } else {
+                // Không còn Activity để xử lý GPS/TTS: luôn kết thúc lộ trình khi Activity bị hủy.
+                if (routing.isPlanning || routing.isNavigating) routing.cancel()
+                TtsPlayer.INSTANCE.stop()
+            }
+        }
+        if (!handoffNavigation) stopNavigationService()
         super.onDestroy()
         companionDialog?.dismiss()
         companionDialog = null
@@ -526,12 +585,10 @@ class MainActivity :
             savedPlacesList = null
             dialog.dismiss()
         }
-        if (searchReady && isFinishing) {
-            if (routing.isPlanning || routing.isNavigating) routing.cancel()
-            TtsPlayer.INSTANCE.stop()
-        }
         organicMaps.mapsReadiness.cancel(onMapsReady)
         if (mapController != null) {
+            detachLocationListener()
+            if (!handoffNavigation) organicMaps.locationHelper.stop()
             LocationState.nativeRemoveListener()
             Framework.nativeRemovePlacePageActivationListener(this)
         }
@@ -1134,6 +1191,7 @@ class MainActivity :
             return
         }
         routeMessage = 0
+        requestNavigationNotificationPermissionIfNeeded()
         routing.start()
         organicMaps.locationHelper.restartWithNewMode()
         updateRouteUi()
@@ -1303,6 +1361,11 @@ class MainActivity :
         )
         val currentStreet = info.currentStreet?.trim().orEmpty()
         routeNavCurrent.text = if (currentStreet.isNotEmpty()) getString(R.string.nav_current_street, currentStreet) else ""
+        NavigationService.updateStatus(
+            instruction = routeNavInstruction.text?.toString().orEmpty(),
+            distance = routeNavDistance.text?.toString().orEmpty(),
+            summary = routeNavSummary.text?.toString().orEmpty(),
+        )
         publishCompanionState()
     }
 
@@ -1312,6 +1375,11 @@ class MainActivity :
         routeNavInstruction.text = getString(R.string.route_nav_waiting_gps)
         routeNavSummary.text = ""
         routeNavCurrent.text = ""
+        NavigationService.updateStatus(
+            instruction = getString(R.string.nav_notification_waiting),
+            distance = "",
+            summary = "",
+        )
         publishCompanionState()
     }
 
@@ -1402,13 +1470,19 @@ class MainActivity :
     /** Xử lý khi lộ trình/dẫn đường kết thúc (đến nơi, người dùng dừng, hoặc hủy lập lộ trình). */
     private fun handleRouteEnded() {
         val arrived = arrivalPending
-        updateKeepScreenOn()
+        stopNavigationService()
         if (!arrived) TtsPlayer.INSTANCE.stop()
         clearRouteBuildState()
         routeMessage = if (arrived) R.string.route_arrived else R.string.route_stopped
         origin = null
         destination = null
         updateRouteUi()
+        if (!activityStarted && searchReady) {
+            // Lộ trình kết thúc lúc app đang ở nền / màn hình tắt: dọn vị trí + tìm kiếm như onStop vẫn làm.
+            detachLocationListener()
+            organicMaps.locationHelper.stop()
+            unsubscribeSearch()
+        }
     }
 
     // --- RoutingController.Container callbacks ---
@@ -1455,8 +1529,12 @@ class MainActivity :
         updateRouteUi()
         val info = routing.cachedRoutingInfo
         if (info != null) updateNavigationViews(info) else showNavigationWaiting()
+        // Giữ tiến trình + CPU thức khi màn hình tắt / app ở nền (foreground service + wake lock).
+        startNavigationService()
+        updateKeepScreenOn()
         // Đọc ngay hướng dẫn đầu tiên và cập nhật HUD sau khi native xử lý fix GPS gần nhất.
-        window.decorView.post { processNavigationUpdate() }
+        navHandler.removeCallbacks(navigationUpdateRunnable)
+        navHandler.post(navigationUpdateRunnable)
     }
 
     override fun onNavigationCancelled() {
@@ -1545,14 +1623,70 @@ class MainActivity :
     // Màn hình phụ: HTTP server cho BB 9800 / trình duyệt cũ + chụp MapView bằng PixelCopy
     // ---------------------------------------------------------------------------------------------
 
-    /** Giữ màn hình sáng khi đang dẫn đường hoặc đang bật màn hình phụ (cần MapView vẽ để chụp ảnh). */
+    /**
+     * Chỉ giữ màn hình sáng khi đang bật màn hình phụ (cần MapView vẽ liên tục để chụp ảnh).
+     * Khi dẫn đường, NavigationService giữ tiến trình + wake lock nên màn hình được phép tự tắt;
+     * nếu không khởi động được service thì giữ màn hình sáng như hành vi cũ.
+     */
     private fun updateKeepScreenOn() {
-        val keepOn = CompanionScreen.running || (searchReady && routing.isNavigating)
+        val navigatingNeedsScreen = searchReady && routing.isNavigating && !navigationServiceStarted
+        val keepOn = CompanionScreen.running || navigatingNeedsScreen
         if (keepOn) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Dẫn đường nền / tắt màn hình (NavigationService)
+    // ---------------------------------------------------------------------------------------------
+
+    private fun requestNavigationNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
+            navigationNotificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (e: Exception) {
+            // Không bắt buộc: foreground service vẫn chạy dù thông báo không hiện trên thanh kéo.
+        }
+    }
+
+    private fun startNavigationService() {
+        if (!searchReady || !routing.isNavigating) return
+        if (navigationServiceStarted && NavigationService.running) {
+            updateKeepScreenOn()
+            return
+        }
+        navHandler.removeCallbacks(verifyNavigationServiceRunnable)
+        try {
+            NavigationService.start(this)
+            navigationServiceStarted = true
+            navHandler.postDelayed(verifyNavigationServiceRunnable, 1500L)
+        } catch (e: Exception) {
+            navigationServiceStarted = false
+            Log.w(TAG, "Cannot start navigation foreground service", e)
+            Toast.makeText(this, R.string.nav_background_unavailable, Toast.LENGTH_LONG).show()
+        }
+        updateKeepScreenOn()
+    }
+
+    private fun stopNavigationService() {
+        navHandler.removeCallbacks(verifyNavigationServiceRunnable)
+        val wasStarted = navigationServiceStarted
+        navigationServiceStarted = false
+        if (wasStarted) {
+            try {
+                NavigationService.stop(this)
+            } catch (e: Exception) {
+                Log.w(TAG, "Cannot stop navigation service", e)
+            }
+        }
+        updateKeepScreenOn()
     }
 
     /** Đẩy nội dung HUD hiện tại (hướng dẫn rẽ / trạng thái lộ trình) sang server màn hình phụ. */
@@ -2393,7 +2527,9 @@ class MainActivity :
         }
         if (routing.isNavigating) {
             // LocationHelper báo listener trước khi chuyển fix cho native core; post để chạy sau bước đó.
-            window.decorView.post { processNavigationUpdate() }
+            // Dùng Handler gắn main looper (không dùng view.post) để vẫn chạy khi Activity đã dừng / màn hình tắt.
+            navHandler.removeCallbacks(navigationUpdateRunnable)
+            navHandler.post(navigationUpdateRunnable)
         }
     }
 

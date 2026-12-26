@@ -150,6 +150,14 @@
     <string name="voice_unavailable">Giọng: Không có</string>
     <string name="tts_no_vietnamese">Không tìm thấy giọng đọc tiếng Việt trên máy — sẽ dùng giọng mặc định nếu có.</string>
 
+    <!-- Dẫn đường nền / tắt màn hình: thông báo foreground service -->
+    <string name="nav_notification_channel_name">Dẫn đường</string>
+    <string name="nav_notification_channel_desc">Thông báo hướng dẫn khi đang dẫn đường, kể cả lúc chạy nền hoặc tắt màn hình</string>
+    <string name="nav_notification_title">Đang dẫn đường</string>
+    <string name="nav_notification_waiting">Đang chờ tín hiệu GPS…</string>
+    <string name="nav_notification_stop">Kết thúc</string>
+    <string name="nav_background_unavailable">Không bật được chế độ dẫn đường nền — app sẽ giữ màn hình sáng khi dẫn đường.</string>
+
     <!-- Màn hình phụ (BlackBerry 9800 / trình duyệt cũ + Bluetooth SPP) -->
     <string name="btn_companion">Màn hình phụ (BlackBerry)</string>
     <string name="offline_close">Đóng</string>
