@@ -1592,9 +1592,16 @@ class MainActivity :
 
     private fun missingBluetoothPermissions(): List<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return emptyList()
-        val missing = ArrayList<String>(2)
+        val missing = ArrayList<String>(4)
         if (!hasBluetoothConnectPermission()) missing.add(Manifest.permission.BLUETOOTH_CONNECT)
         if (!hasBluetoothAdvertisePermission()) missing.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        // MIUI 13 (Android 12) vẫn đòi quyền legacy BLUETOOTH/BLUETOOTH_ADMIN (normal, tự cấp khi cài).
+        // Thường đã granted sau khi bỏ maxSdkVersion trong manifest; nếu chưa thì xin kèm để MIUI cấp.
+        for (legacy in LEGACY_BLUETOOTH_PERMISSIONS) {
+            if (ContextCompat.checkSelfPermission(this, legacy) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(legacy)
+            }
+        }
         return missing
     }
 
@@ -2168,5 +2175,9 @@ class MainActivity :
 
         private const val BT_PERMISSION_PREFS = "companion_bluetooth_permissions"
         private const val BT_PERMISSION_ASKED_PREFIX = "asked:"
+        private val LEGACY_BLUETOOTH_PERMISSIONS = arrayOf(
+            Manifest.permission.BLUETOOTH,
+            Manifest.permission.BLUETOOTH_ADMIN,
+        )
     }
 }

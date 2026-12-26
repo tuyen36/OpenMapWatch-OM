@@ -154,6 +154,7 @@
     <!-- Bluetooth SPP cho ứng dụng OpenMapWatch BB -->
     <string name="companion_bt_status_off">Bluetooth đang tắt</string>
     <string name="companion_bt_status_no_permission">chưa có quyền Bluetooth</string>
+    <string name="companion_bt_status_no_permission_detail">chưa có quyền Bluetooth (%1$s)</string>
     <string name="companion_bt_status_unsupported">máy không hỗ trợ Bluetooth</string>
     <string name="companion_bt_status_listening">đang chờ BB 9800 kết nối</string>
     <string name="companion_bt_status_connected">đã kết nối %1$s</string>

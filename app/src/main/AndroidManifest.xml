@@ -11,8 +11,15 @@
 
     <!-- Màn hình phụ qua Bluetooth SPP cho ứng dụng OpenMapWatch BB (BlackBerry 9800) -->
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <!--
+      Không đặt android:maxSdkVersion="30" cho BLUETOOTH/BLUETOOTH_ADMIN:
+      MIUI 13 trên Poco X3 Pro (Android 12) vẫn kiểm tra quyền legacy android.permission.BLUETOOTH
+      khi mở RFCOMM/BluetoothSocket, nên thiếu khai báo này vào Android 12 sẽ bị SecurityException
+      "lacks permission android.permission.BLUETOOTH" dù đã cấp BLUETOOTH_CONNECT.
+      Đây là quyền normal (tự cấp khi cài), không sinh thêm hộp thoại runtime trên Android 12+.
+    -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
 

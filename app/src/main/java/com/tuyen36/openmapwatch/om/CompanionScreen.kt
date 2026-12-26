@@ -136,7 +136,14 @@ object CompanionScreen {
     fun bluetoothStatusText(context: Context): String {
         return when (bluetoothState) {
             CompanionBluetoothState.OFF -> context.getString(R.string.companion_bt_status_off)
-            CompanionBluetoothState.NO_PERMISSION -> context.getString(R.string.companion_bt_status_no_permission)
+            CompanionBluetoothState.NO_PERMISSION -> {
+                val error = bluetoothError
+                if (error.isNullOrBlank()) {
+                    context.getString(R.string.companion_bt_status_no_permission)
+                } else {
+                    context.getString(R.string.companion_bt_status_no_permission_detail, error)
+                }
+            }
             CompanionBluetoothState.UNSUPPORTED -> context.getString(R.string.companion_bt_status_unsupported)
             CompanionBluetoothState.LISTENING -> context.getString(R.string.companion_bt_status_listening)
             CompanionBluetoothState.CONNECTED -> context.getString(
@@ -372,7 +379,9 @@ class CompanionScreenService : Service() {
             val enabled = try {
                 adapter.isEnabled
             } catch (e: SecurityException) {
-                false
+                CompanionScreen.bluetoothState = CompanionBluetoothState.NO_PERMISSION
+                CompanionScreen.bluetoothError = e.message
+                return
             }
             if (!enabled) {
                 CompanionScreen.bluetoothState = CompanionBluetoothState.OFF
