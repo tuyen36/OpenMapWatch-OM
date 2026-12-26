@@ -11,11 +11,13 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.location.Location
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.format.Formatter
 import android.util.Log
 import android.view.PixelCopy
@@ -39,6 +41,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.os.BundleCompat
 import androidx.core.view.ViewCompat
@@ -196,30 +199,14 @@ class MainActivity :
     private val bluetoothPermissionsRequest =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
             companionPromptInFlight = false
-            val connectGranted = hasBluetoothConnectPermission()
-            if (!connectGranted) {
-                Toast.makeText(this, R.string.companion_bt_permission_denied, Toast.LENGTH_SHORT).show()
-            }
-            if (CompanionScreen.running) retryCompanionBluetooth()
-            val pending = pendingBluetoothAction
-            var launched = false
-            if (pending != BT_ACTION_NONE) {
-                val canRun = when (pending) {
-                    BT_ACTION_ENABLE -> connectGranted
-                    BT_ACTION_DISCOVERABLE -> connectGranted && hasBluetoothAdvertisePermission()
-                    else -> false
-                }
-                if (canRun) {
-                    launchPendingBluetoothAction()
-                    launched = true
-                } else {
-                    pendingBluetoothAction = BT_ACTION_NONE
-                    if (pending == BT_ACTION_DISCOVERABLE && connectGranted) {
-                        Toast.makeText(this, R.string.companion_bt_permission_denied, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            if (!launched) refreshCompanionDialogSoon()
+            onBluetoothPermissionRequestFinished(showDeniedToast = true)
+        }
+
+    private val bluetoothSettingsRequest =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            companionPromptInFlight = false
+            // Người dùng có thể vừa bật quyền "Thiết bị lân cận" trong Cài đặt ứng dụng.
+            onBluetoothPermissionRequestFinished(showDeniedToast = false)
         }
 
     private val bluetoothEnableRequest =
@@ -248,7 +235,12 @@ class MainActivity :
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             companionPromptInFlight = false
             // Xin quyền Bluetooth sau khi hộp thoại quyền thông báo đóng để không chồng 2 yêu cầu.
-            requestBluetoothPermissionsIfNeeded()
+            // Đăng lại qua handler để một số ROM không bỏ qua yêu cầu quyền thứ hai gọi ngay trong callback.
+            companionHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    requestBluetoothPermissionsIfNeeded(allowSettingsDialog = false)
+                }
+            }
         }
 
     // Chụp MapView (SurfaceView) bằng PixelCopy theo nhịp, nén JPEG 480×360 cho /map.jpg.
@@ -1555,7 +1547,7 @@ class MainActivity :
         }
         CompanionScreen.lastError = null
         val notificationRequested = requestNotificationPermissionIfNeeded()
-        if (!notificationRequested) requestBluetoothPermissionsIfNeeded()
+        if (!notificationRequested) requestBluetoothPermissionsIfNeeded(allowSettingsDialog = false)
         try {
             ContextCompat.startForegroundService(this, Intent(this, CompanionScreenService::class.java))
         } catch (e: Exception) {
@@ -1598,20 +1590,108 @@ class MainActivity :
             ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_ADVERTISE) ==
             PackageManager.PERMISSION_GRANTED
 
-    /** Trả về true nếu đã mở hộp thoại xin quyền Bluetooth. */
-    private fun requestBluetoothPermissionsIfNeeded(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    private fun missingBluetoothPermissions(): List<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return emptyList()
         val missing = ArrayList<String>(2)
         if (!hasBluetoothConnectPermission()) missing.add(Manifest.permission.BLUETOOTH_CONNECT)
         if (!hasBluetoothAdvertisePermission()) missing.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        return missing
+    }
+
+    private fun wasBluetoothPermissionRequested(permission: String): Boolean =
+        getSharedPreferences(BT_PERMISSION_PREFS, MODE_PRIVATE)
+            .getBoolean(BT_PERMISSION_ASKED_PREFIX + permission, false)
+
+    private fun markBluetoothPermissionsRequested(permissions: List<String>) {
+        val editor = getSharedPreferences(BT_PERMISSION_PREFS, MODE_PRIVATE).edit()
+        for (permission in permissions) {
+            editor.putBoolean(BT_PERMISSION_ASKED_PREFIX + permission, true)
+        }
+        editor.apply()
+    }
+
+    /**
+     * Android chỉ hiện lại hộp thoại quyền khi lần trước người dùng từ chối tạm thời
+     * (shouldShowRequestPermissionRationale = true). Nếu đã "Không hỏi lại" / từ chối vĩnh viễn
+     * thì phải đưa người dùng sang Cài đặt ứng dụng, nếu không bấm nút sẽ không có tác dụng.
+     */
+    private fun canRequestBluetoothPermission(permission: String): Boolean =
+        !wasBluetoothPermissionRequested(permission) ||
+            ActivityCompat.shouldShowRequestPermissionRationale(this, permission)
+
+    /**
+     * Trả về true nếu đã mở hộp thoại xin quyền Bluetooth (hoặc hộp thoại hướng dẫn mở Cài đặt
+     * khi allowSettingsDialog = true).
+     */
+    private fun requestBluetoothPermissionsIfNeeded(allowSettingsDialog: Boolean = true): Boolean {
+        val missing = missingBluetoothPermissions()
         if (missing.isEmpty()) return false
+        val toRequest = missing.filter { canRequestBluetoothPermission(it) }
+        if (toRequest.isEmpty()) {
+            if (allowSettingsDialog) showBluetoothPermissionSettingsDialog()
+            return allowSettingsDialog
+        }
         return try {
             companionPromptInFlight = true
-            bluetoothPermissionsRequest.launch(missing.toTypedArray())
+            markBluetoothPermissionsRequested(toRequest)
+            bluetoothPermissionsRequest.launch(toRequest.toTypedArray())
             true
         } catch (e: Exception) {
             companionPromptInFlight = false
-            false
+            if (allowSettingsDialog) showBluetoothPermissionSettingsDialog()
+            allowSettingsDialog
+        }
+    }
+
+    private fun onBluetoothPermissionRequestFinished(showDeniedToast: Boolean) {
+        val connectGranted = hasBluetoothConnectPermission()
+        if (showDeniedToast && !connectGranted) {
+            Toast.makeText(this, R.string.companion_bt_permission_denied, Toast.LENGTH_SHORT).show()
+        }
+        if (CompanionScreen.running) retryCompanionBluetooth()
+        val pending = pendingBluetoothAction
+        var launched = false
+        if (pending != BT_ACTION_NONE) {
+            val canRun = when (pending) {
+                BT_ACTION_ENABLE -> connectGranted
+                BT_ACTION_DISCOVERABLE -> connectGranted && hasBluetoothAdvertisePermission()
+                else -> false
+            }
+            if (canRun) {
+                launchPendingBluetoothAction()
+                launched = true
+            } else {
+                pendingBluetoothAction = BT_ACTION_NONE
+                if (showDeniedToast && pending == BT_ACTION_DISCOVERABLE && connectGranted) {
+                    Toast.makeText(this, R.string.companion_bt_permission_denied, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        if (!launched) refreshCompanionDialogSoon()
+    }
+
+    private fun showBluetoothPermissionSettingsDialog() {
+        if (isFinishing || isDestroyed) return
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.companion_bt_permission_title)
+            .setMessage(R.string.companion_bt_permission_settings_message)
+            .setPositiveButton(R.string.companion_bt_open_settings) { _, _ -> openAppSettingsForBluetooth() }
+            .setNegativeButton(R.string.offline_close, null)
+            .show()
+    }
+
+    private fun openAppSettingsForBluetooth() {
+        try {
+            companionPromptInFlight = true
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName"),
+            )
+            bluetoothSettingsRequest.launch(intent)
+        } catch (e: Exception) {
+            companionPromptInFlight = false
+            Toast.makeText(this, R.string.companion_bt_open_settings_failed, Toast.LENGTH_LONG).show()
+            refreshCompanionDialogSoon()
         }
     }
 
@@ -2085,5 +2165,8 @@ class MainActivity :
         private const val BT_ACTION_NONE = 0
         private const val BT_ACTION_ENABLE = 1
         private const val BT_ACTION_DISCOVERABLE = 2
+
+        private const val BT_PERMISSION_PREFS = "companion_bluetooth_permissions"
+        private const val BT_PERMISSION_ASKED_PREFIX = "asked:"
     }
 }

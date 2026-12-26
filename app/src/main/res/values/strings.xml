@@ -167,5 +167,9 @@
     <string name="companion_bt_discoverable_started">Điện thoại đang ở chế độ tìm thấy Bluetooth (khoảng 5 phút)</string>
     <string name="companion_bt_discoverable_failed">Không bật được chế độ tìm thấy Bluetooth</string>
     <string name="companion_bt_enable_failed">Không bật được Bluetooth</string>
-    <string name="companion_bt_permission_denied">Chưa có quyền Bluetooth — chỉ dùng được Wi-Fi</string>
+    <string name="companion_bt_permission_denied">Chưa đủ quyền Bluetooth — chỉ dùng được Wi-Fi. Bấm “Cấp quyền Bluetooth” để cấp lại.</string>
+    <string name="companion_bt_permission_title">Cần quyền Bluetooth</string>
+    <string name="companion_bt_permission_settings_message">Android chưa cấp quyền “Thiết bị lân cận”/Bluetooth cho OpenMapWatch OM (hoặc bạn đã từ chối nhiều lần nên hệ thống không hỏi lại).\n\nMở Cài đặt → Quyền → Thiết bị lân cận (hoặc Bluetooth) → Cho phép, rồi quay lại app. Wi-Fi vẫn dùng được bình thường.</string>
+    <string name="companion_bt_open_settings">Mở cài đặt</string>
+    <string name="companion_bt_open_settings_failed">Không mở được Cài đặt — hãy vào Cài đặt → Ứng dụng → OpenMapWatch OM → Quyền → Thiết bị lân cận</string>
 </resources>

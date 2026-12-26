@@ -16,7 +16,7 @@ Cách cài `.cod`:
 
 ## Sử dụng
 
-1. **Android:** mở OpenMapWatch-OM → bấm nút **Màn hình phụ (BlackBerry)** → cấp quyền thông báo/Bluetooth nếu được hỏi → bật Bluetooth khi hộp thoại yêu cầu. Hộp thoại hiện trạng thái Bluetooth và tên Bluetooth của điện thoại. Nếu BB chưa thấy điện thoại khi ghép đôi, bấm **Bật tìm thấy** (điện thoại ở chế độ tìm thấy ~5 phút).
+1. **Android:** mở OpenMapWatch-OM → bấm nút **Màn hình phụ (BlackBerry)** → cấp quyền thông báo/Bluetooth ("Thiết bị lân cận") nếu được hỏi → bật Bluetooth khi hộp thoại yêu cầu. Nếu đã từ chối nhiều lần và hệ thống không hỏi lại, bấm **Cấp quyền Bluetooth** → **Mở cài đặt** → bật **Thiết bị lân cận / Bluetooth** cho OpenMapWatch OM rồi quay lại app; app tự thử lại. Hộp thoại hiện trạng thái Bluetooth và tên Bluetooth của điện thoại. Nếu BB chưa thấy điện thoại khi ghép đôi, bấm **Bật tìm thấy** (điện thoại ở chế độ tìm thấy ~5 phút).
 2. **BB 9800:** Cài đặt → Bluetooth → ghép đôi (pair) với điện thoại Android. Nên ghép đôi trước khi mở ứng dụng.
 3. **BB 9800:** mở **OpenMapWatch BB**:
    - Lần đầu: chọn điện thoại trong danh sách thiết bị đã ghép/đã biết; bấm **Tìm mới** để quét thiết bị xung quanh; hoặc **Nhập MAC** (12 ký tự hex, có hoặc không có dấu `:`/`-`).
