@@ -2,6 +2,7 @@ package com.tuyen36.openmapwatch.om
 
 import android.Manifest
 import android.app.PendingIntent
+import android.app.UiModeManager
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -41,6 +42,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.os.BundleCompat
@@ -50,7 +52,6 @@ import androidx.lifecycle.Lifecycle
 import app.organicmaps.sdk.Framework
 import app.organicmaps.sdk.Map as OMMap
 import app.organicmaps.sdk.MapController
-import app.organicmaps.sdk.MapView as OMMapView
 import app.organicmaps.sdk.MapRenderingListener
 import app.organicmaps.sdk.MapStyle
 import app.organicmaps.sdk.OrganicMaps
@@ -77,6 +78,7 @@ import app.organicmaps.sdk.util.Config
 import app.organicmaps.sdk.util.Distance
 import app.organicmaps.sdk.widget.placepage.PlacePageData
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.snackbar.Snackbar
@@ -112,7 +114,7 @@ class MainActivity :
     RoutingController.Container {
 
     private lateinit var organicMaps: OrganicMaps
-    private lateinit var mapView: OMMapView
+    private lateinit var mapView: LongPressMapView
     private var mapController: MapController? = null
     private val onMapsReady = Runnable {
         if (!isFinishing && !isDestroyed && mapController == null) onCoreInitialized()
@@ -120,6 +122,22 @@ class MainActivity :
     private lateinit var myPositionFab: FloatingActionButton
     private var placeSnackbar: Snackbar? = null
     private var pendingLocationResult = false
+
+    // --- Nhấn giữ trên bản đồ, vị trí đã lưu (★), chế độ sáng/tối ---
+    private lateinit var savedPlaces: SavedPlacesStore
+    private var pendingLongPress = false
+    private var pendingLongPressUntil = 0L
+    private val pendingLongPressTimeout = Runnable {
+        pendingLongPress = false
+        pendingLongPressUntil = 0L
+    }
+    private var placeActionsDialog: BottomSheetDialog? = null
+    private var placeActionsPlace: MapObject? = null
+    private var savedPlacesDialog: BottomSheetDialog? = null
+    private var savedPlacesAdapter: SavedPlacesAdapter? = null
+    private var savedPlacesStatus: TextView? = null
+    private var savedPlacesList: ListView? = null
+    private var appliedMapDark: Boolean? = null
 
     // --- Tìm kiếm địa điểm & tải vùng bản đồ ---
     private var placesDialog: BottomSheetDialog? = null
@@ -175,6 +193,7 @@ class MainActivity :
     private var profileSpinnerReady = false
     private var arrivalPending = false
     private var insetLeft = 0
+    private var insetRight = 0
     private var insetBottom = 0
 
     // --- TTS tiếng Việt ---
@@ -303,6 +322,7 @@ class MainActivity :
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedPlaces = SavedPlacesStore(this)
         savedInstanceState?.let {
             origin = BundleCompat.getParcelable(it, "route_origin", MapObject::class.java)
             destination = BundleCompat.getParcelable(it, "route_destination", MapObject::class.java)
@@ -329,20 +349,14 @@ class MainActivity :
     private fun onCoreInitialized() {
         if (isFinishing || isDestroyed) return
 
-        // Chọn style bản đồ theo chế độ sáng/tối của hệ thống.
-        val isNightMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        val mapStyle = if (isNightMode) MapStyle.Dark else MapStyle.Clear
-        if (OMMap.isEngineCreated()) {
-            MapStyle.set(mapStyle)
-        } else {
-            MapStyle.mark(mapStyle)
-        }
+        // Chọn style bản đồ theo lựa chọn sáng/tối thủ công (hoặc theo hệ thống nếu chưa chọn).
+        applyMapStyle(ThemeSettings.isDarkMode(this), force = true)
 
         setContentView(R.layout.activity_main)
 
         // MapController gắn MapView với vòng đời activity và quản lý rendering engine.
         mapView = findViewById(R.id.map)
+        mapView.onMapLongPress = { x, y -> onMapLongPress(x, y) }
         val controller =
             MapController(mapView, organicMaps.locationHelper, this, ::onUnsupportedGraphics, false)
         lifecycle.addObserver(controller)
@@ -356,6 +370,9 @@ class MainActivity :
         findViewById<View>(R.id.btn_search).setOnClickListener { openPlacesDialog() }
         findViewById<View>(R.id.btn_maps).setOnClickListener { openMapsDialog() }
         findViewById<View>(R.id.btn_companion).setOnClickListener { onCompanionClicked() }
+        findViewById<View>(R.id.btn_saved).setOnClickListener { openSavedPlacesDialog() }
+        findViewById<View>(R.id.btn_theme).setOnClickListener { toggleTheme() }
+        updateThemeButton()
         bindRouteUi()
 
         // Bản đồ vẽ full màn hình: đẩy widget (la bàn, thước tỉ lệ, bản quyền) và nút ra khỏi system bar.
@@ -391,12 +408,25 @@ class MainActivity :
                 requestLayout()
             }
             insetLeft = insets.left
+            insetRight = insets.right
             insetBottom = insets.bottom
-            mapController?.updateCompassOffset(insets.right, insets.top)
             updateMapWidgetOffset()
             windowInsets
         }
         ViewCompat.requestApplyInsets(findViewById(R.id.root))
+
+        // Vị trí nút la bàn phụ thuộc kích thước thực của cụm nút bản đồ / bảng lộ trình.
+        mapButtons.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+                updateCompassPosition()
+            }
+        }
+        mapView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                updateMapWidgetOffset()
+            }
+        }
+        findViewById<View>(R.id.root).post { updateMapWidgetOffset() }
 
         // Callback thêm sau được gọi trước: khi có cả thẻ địa điểm và bảng lộ trình, Back đóng thẻ địa điểm trước.
         onBackPressedDispatcher.addCallback(this, closeRouteOnBack)
@@ -471,6 +501,9 @@ class MainActivity :
 
     override fun onDestroy() {
         companionHandler.removeCallbacksAndMessages(null)
+        if (::mapView.isInitialized) mapView.removeCallbacks(pendingLongPressTimeout)
+        pendingLongPress = false
+        pendingLongPressUntil = 0L
         if (CompanionScreen.running) {
             stopService(Intent(this, CompanionScreenService::class.java))
         }
@@ -479,6 +512,20 @@ class MainActivity :
         companionDialog = null
         placesDialog?.dismiss()
         mapsDialog?.dismiss()
+        placeActionsDialog?.let { dialog ->
+            dialog.setOnDismissListener(null)
+            placeActionsDialog = null
+            placeActionsPlace = null
+            dialog.dismiss()
+        }
+        savedPlacesDialog?.let { dialog ->
+            dialog.setOnDismissListener(null)
+            savedPlacesDialog = null
+            savedPlacesAdapter = null
+            savedPlacesStatus = null
+            savedPlacesList = null
+            dialog.dismiss()
+        }
         if (searchReady && isFinishing) {
             if (routing.isPlanning || routing.isNavigating) routing.cancel()
             TtsPlayer.INSTANCE.stop()
@@ -488,6 +535,15 @@ class MainActivity :
             LocationState.nativeRemoveListener()
             Framework.nativeRemovePlacePageActivationListener(this)
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enableEdgeToEdge()
+        if (mapController == null) return
+        val dark = ThemeSettings.isDarkMode(this, newConfig)
+        applyMapStyle(dark)
+        updateThemeButton(dark)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -920,9 +976,9 @@ class MainActivity :
         routeStopButton.setOnClickListener { stopNavigation() }
         routeVoiceButton.setOnClickListener { toggleVoice() }
         routeDownloadButton.setOnClickListener { downloadMissingMaps() }
-        // Chiều cao bảng đổi (đang tính đường / đang dẫn đường / xuống dòng) thì dời widget bản đồ theo.
+        // Chiều cao / vị trí bảng đổi (đang tính đường / đang dẫn đường / xuống dòng) thì dời widget bản đồ theo.
         routePanel.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
                 updateMapWidgetOffset()
             }
         }
@@ -2005,12 +2061,276 @@ class MainActivity :
     }
 
     // ---------------------------------------------------------------------------------------------
+    // Nhấn giữ trên bản đồ, vị trí đã lưu (★), chế độ sáng/tối
+    // ---------------------------------------------------------------------------------------------
+
+    /** LongPressMapView báo khi người dùng giữ một điểm ~0.4s; mô phỏng cú chạm native tại đúng điểm đó. */
+    private fun onMapLongPress(x: Float, y: Float) {
+        if (!searchReady || isFinishing || isDestroyed) return
+        pendingLongPress = true
+        pendingLongPressUntil = SystemClock.uptimeMillis() + LONG_PRESS_ACTIVATION_TIMEOUT_MS
+        // Nếu vì lý do nào đó native không mở thẻ địa điểm, tự hủy cờ để cú chạm thường sau đó không bị nhận nhầm.
+        mapView.removeCallbacks(pendingLongPressTimeout)
+        mapView.postDelayed(pendingLongPressTimeout, LONG_PRESS_ACTIVATION_TIMEOUT_MS)
+        // Native tự tính toạ độ/địa điểm tại (x, y) rồi gọi onPlacePageActivated như một cú chạm thường.
+        OMMap.onClick(x, y)
+    }
+
+    /** Mở bảng hành động cho điểm vừa nhấn giữ: “Chỉ đường” hoặc “Lưu / Bỏ lưu vị trí này”. */
+    private fun showPlaceActions(place: MapObject) {
+        if (isFinishing || isDestroyed) return
+        placeSnackbar?.dismiss()
+        placeSnackbar = null
+        val previous = placeActionsDialog
+        if (previous != null) {
+            previous.setOnDismissListener(null)
+            previous.dismiss()
+        }
+
+        val dialog = BottomSheetDialog(this)
+        val content = layoutInflater.inflate(R.layout.dialog_place_actions, null)
+        dialog.setContentView(content)
+        dialog.behavior.skipCollapsed = true
+
+        val coordinates = SavedPlace.formatCoordinates(place.lat, place.lon)
+        val title = place.title?.takeIf { it.isNotBlank() } ?: getString(R.string.saved_place_unknown_title)
+        val subtitle = place.subtitle?.trim().orEmpty()
+        content.findViewById<TextView>(R.id.place_actions_title).text = title
+        content.findViewById<TextView>(R.id.place_actions_coords).text = coordinates
+        content.findViewById<TextView>(R.id.place_actions_subtitle).apply {
+            text = subtitle
+            visibility = if (subtitle.isNotBlank()) View.VISIBLE else View.GONE
+        }
+        val star = content.findViewById<ImageView>(R.id.place_actions_star)
+        val saveButton = content.findViewById<MaterialButton>(R.id.btn_place_save)
+
+        fun refreshSaveState() {
+            val saved = savedPlaces.findNear(place.lat, place.lon) != null
+            star.visibility = if (saved) View.VISIBLE else View.GONE
+            saveButton.setText(if (saved) R.string.unsave_place else R.string.save_place)
+            saveButton.setIconResource(if (saved) R.drawable.ic_star else R.drawable.ic_star_outline)
+        }
+        refreshSaveState()
+
+        saveButton.setOnClickListener {
+            val existing = savedPlaces.findNear(place.lat, place.lon)
+            if (existing != null) {
+                savedPlaces.remove(existing.id)
+                Toast.makeText(this, R.string.saved_place_removed_toast, Toast.LENGTH_SHORT).show()
+            } else {
+                savedPlaces.add(place)
+                Toast.makeText(this, R.string.saved_place_saved_toast, Toast.LENGTH_SHORT).show()
+            }
+            refreshSaveState()
+            refreshSavedPlacesUi()
+        }
+        content.findViewById<Button>(R.id.btn_place_directions).setOnClickListener {
+            dialog.dismiss()
+            startRouteTo(place)
+        }
+
+        placeActionsDialog = dialog
+        placeActionsPlace = place
+        dialog.setOnDismissListener {
+            if (placeActionsDialog === dialog) {
+                placeActionsDialog = null
+                placeActionsPlace = null
+            }
+            if (!isFinishing) {
+                Framework.nativeDeactivatePopup()
+                closePlacePageOnBack.isEnabled = false
+            }
+        }
+        dialog.show()
+    }
+
+    private fun openSavedPlacesDialog() {
+        savedPlacesDialog?.let {
+            refreshSavedPlacesUi()
+            it.show()
+            return
+        }
+        val dialog = BottomSheetDialog(this)
+        val content = layoutInflater.inflate(R.layout.dialog_saved_places, null)
+        dialog.setContentView(content)
+        dialog.behavior.skipCollapsed = true
+
+        val status = content.findViewById<TextView>(R.id.saved_places_status)
+        val list = content.findViewById<ListView>(R.id.saved_places_list)
+        val adapter = SavedPlacesAdapter(
+            context = this,
+            onOpen = { saved -> onSavedPlaceSelected(saved) },
+            onRoute = { saved -> onRouteToSavedPlace(saved) },
+            onDelete = { saved -> deleteSavedPlace(saved) },
+        )
+        list.adapter = adapter
+        savedPlacesDialog = dialog
+        savedPlacesAdapter = adapter
+        savedPlacesStatus = status
+        savedPlacesList = list
+        dialog.setOnDismissListener {
+            if (savedPlacesDialog === dialog) {
+                savedPlacesDialog = null
+                savedPlacesAdapter = null
+                savedPlacesStatus = null
+                savedPlacesList = null
+            }
+        }
+        refreshSavedPlacesUi()
+        dialog.show()
+    }
+
+    private fun refreshSavedPlacesUi() {
+        val adapter = savedPlacesAdapter ?: return
+        val status = savedPlacesStatus ?: return
+        val list = savedPlacesList ?: return
+        val items = savedPlaces.all()
+        adapter.submit(items)
+        if (items.isEmpty()) {
+            status.setText(R.string.saved_places_empty)
+            list.visibility = View.GONE
+        } else {
+            status.text = getString(R.string.saved_places_count, items.size)
+            list.visibility = View.VISIBLE
+        }
+    }
+
+    /** Chạm một vị trí đã lưu: đóng danh sách, đưa bản đồ tới đó và hiện thông tin kèm nút Chỉ đường. */
+    private fun onSavedPlaceSelected(saved: SavedPlace) {
+        savedPlacesDialog?.dismiss()
+        if (!searchReady) return
+        placeSnackbar?.dismiss()
+        placeSnackbar = null
+        Framework.nativeDeactivatePopup()
+        Framework.nativeZoomToPoint(saved.lat, saved.lon, SAVED_PLACE_ZOOM, true)
+        val description = buildString {
+            append(saved.displayTitle)
+            if (saved.details.isNotBlank()) {
+                append('\n')
+                append(saved.details)
+            }
+        }
+        val snackbar = Snackbar.make(findViewById(R.id.root), description, Snackbar.LENGTH_INDEFINITE)
+            .setTextMaxLines(3)
+            .setAnchorView(snackbarAnchor())
+        if (!routing.isNavigating) {
+            snackbar.setAction(R.string.route_to_here) { startRouteTo(saved.toMapObject()) }
+        }
+        placeSnackbar = snackbar.also { it.show() }
+    }
+
+    private fun onRouteToSavedPlace(saved: SavedPlace) {
+        savedPlacesDialog?.dismiss()
+        startRouteTo(saved.toMapObject())
+    }
+
+    private fun deleteSavedPlace(saved: SavedPlace) {
+        if (savedPlaces.remove(saved.id) != null) {
+            Toast.makeText(this, R.string.saved_place_deleted_toast, Toast.LENGTH_SHORT).show()
+            refreshSavedPlacesUi()
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // Vị trí, rendering, địa điểm
     // ---------------------------------------------------------------------------------------------
 
     private fun updateMapWidgetOffset() {
         val extra = if (::routePanel.isInitialized && routePanel.visibility == View.VISIBLE) routePanel.height else 0
         mapController?.updateBottomWidgetsOffset(insetLeft, insetBottom + extra)
+        updateCompassPosition()
+    }
+
+    /**
+     * Đưa la bàn native xuống gần cụm nút zoom (bên trái nút zoom in) thay vì nằm dưới nút tìm kiếm.
+     * SDK tự cộng thêm margin_compass + nav_frame_padding (32dp ngang, 34dp dọc) vào offset.
+     */
+    private fun updateCompassPosition() {
+        val controller = mapController ?: return
+        if (!::mapView.isInitialized) return
+        val mapWidth = mapView.width
+        val mapHeight = mapView.height
+        if (mapWidth <= 0 || mapHeight <= 0) return
+
+        val density = resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density + 0.5f).toInt()
+
+        val fabMargin = resources.getDimensionPixelOffset(R.dimen.fab_margin)
+        val compassRadius = dp(20) // biểu tượng la bàn ~40×40dp
+        // SDK: pivotX = mWidth - offsetX - (24dp + 8dp); pivotY = offsetY + (26dp + 8dp).
+        val sdkMarginX = dp(32)
+        val sdkMarginY = dp(34)
+
+        val routeVisible = ::routePanel.isInitialized && routePanel.visibility == View.VISIBLE
+        val centerX: Int
+        val centerY: Int
+        if (routeVisible) {
+            // Đang có bảng lộ trình (che cụm nút zoom): đặt la bàn ngay trên góc phải bảng lộ trình.
+            if (routePanel.height <= 0) return
+            centerX = mapWidth - insetRight - fabMargin - compassRadius
+            centerY = routePanel.top - dp(12) - compassRadius
+        } else {
+            val mapButtons = findViewById<View>(R.id.map_buttons)
+            if (mapButtons.visibility == View.VISIBLE && mapButtons.height > 0) {
+                val zoomIn = mapButtons.findViewById<View>(R.id.zoom_in)
+                // Cùng hàng với nút zoom in, cách mép trái nút zoom in 8dp.
+                centerX = mapButtons.left + zoomIn.left - dp(8) - compassRadius
+                centerY = mapButtons.top + zoomIn.top + zoomIn.height / 2
+            } else {
+                // Chưa layout xong: tính theo kích thước chuẩn của cụm nút
+                // (cột rộng 56dp do nút vị trí của tôi; zoom in 40dp căn giữa nên cách trái cột 8dp).
+                val clusterHeight = dp(40 + 8 + 40 + 24 + 56)
+                centerX = mapWidth - insetRight - fabMargin - dp(56) - compassRadius
+                centerY = mapHeight - insetBottom - fabMargin - clusterHeight + dp(20)
+            }
+        }
+        val offsetX = (mapWidth - centerX - sdkMarginX).coerceAtLeast(0)
+        val offsetY = (centerY - sdkMarginY).coerceAtLeast(0)
+        controller.updateCompassOffset(offsetX, offsetY)
+    }
+
+    private fun applyMapStyle(dark: Boolean, force: Boolean = false) {
+        if (!force && appliedMapDark == dark) return
+        val style = if (dark) MapStyle.Dark else MapStyle.Clear
+        if (OMMap.isEngineCreated()) {
+            if (force || MapStyle.get() != style) MapStyle.set(style)
+        } else {
+            MapStyle.mark(style)
+        }
+        appliedMapDark = dark
+    }
+
+    private fun updateThemeButton(dark: Boolean = ThemeSettings.isDarkMode(this)) {
+        if (!::mapView.isInitialized) return
+        val button = findViewById<FloatingActionButton>(R.id.btn_theme) ?: return
+        button.setImageResource(if (dark) R.drawable.ic_light_mode else R.drawable.ic_dark_mode)
+        button.contentDescription = getString(
+            if (dark) R.string.theme_switch_to_light else R.string.theme_switch_to_dark,
+        )
+    }
+
+    /** Bật/tắt thủ công chế độ sáng/tối cho cả giao diện ứng dụng và style bản đồ. */
+    private fun toggleTheme() {
+        if (isFinishing || isDestroyed) return
+        val dark = !ThemeSettings.isDarkMode(this)
+        ThemeSettings.saveDarkMode(this, dark)
+        // Đổi style bản đồ trước khi đổi giao diện để onConfigurationChanged không phải vẽ lại lần hai.
+        applyMapStyle(dark, force = true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(UiModeManager::class.java)?.setApplicationNightMode(
+                if (dark) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO,
+            )
+        }
+        AppCompatDelegate.setDefaultNightMode(
+            if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO,
+        )
+        updateThemeButton(dark)
+        enableEdgeToEdge()
+        Toast.makeText(
+            this,
+            if (dark) R.string.theme_dark_on else R.string.theme_light_on,
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     /** Native gọi mỗi khi chế độ vị trí đổi (bấm nút hoặc khi rendering engine khởi động). */
@@ -2127,20 +2447,38 @@ class MainActivity :
         }
     }
 
-    // Native gọi khi người dùng chạm vào một địa điểm trên bản đồ.
+    // Native gọi khi người dùng chạm vào một địa điểm trên bản đồ (hoặc sau cú chạm mô phỏng của nhấn giữ).
     override fun onPlacePageActivated(data: PlacePageData) {
         val place = data as? MapObject ?: return
+        val now = SystemClock.uptimeMillis()
+        mapView.removeCallbacks(pendingLongPressTimeout)
+        if (pendingLongPress && now <= pendingLongPressUntil) {
+            pendingLongPress = false
+            pendingLongPressUntil = 0L
+            closePlacePageOnBack.isEnabled = true
+            showPlaceActions(place)
+            return
+        }
+        pendingLongPress = false
+        pendingLongPressUntil = 0L
         val coordinates = String.format(Locale.US, "%.5f, %.5f", place.lat, place.lon)
-        val description = listOf(place.title, place.subtitle, coordinates)
+        val description = listOf(place.title.orEmpty(), place.subtitle.orEmpty(), coordinates)
             .filter { it.isNotBlank() }
             .joinToString("\n")
         closePlacePageOnBack.isEnabled = true
+        placeActionsDialog?.let { dialog ->
+            dialog.setOnDismissListener(null)
+            placeActionsDialog = null
+            placeActionsPlace = null
+            dialog.dismiss()
+        }
         val snackbar = Snackbar.make(findViewById(R.id.root), description, Snackbar.LENGTH_INDEFINITE)
             .setTextMaxLines(3)
             .setAnchorView(snackbarAnchor())
         if (!routing.isNavigating) {
             snackbar.setAction(R.string.route_to_here) { startRouteTo(place) }
         }
+        placeSnackbar?.dismiss()
         placeSnackbar = snackbar.also { it.show() }
     }
 
@@ -2172,6 +2510,9 @@ class MainActivity :
         private const val BT_ACTION_NONE = 0
         private const val BT_ACTION_ENABLE = 1
         private const val BT_ACTION_DISCOVERABLE = 2
+
+        private const val LONG_PRESS_ACTIVATION_TIMEOUT_MS = 1500L
+        private const val SAVED_PLACE_ZOOM = 17
 
         private const val BT_PERMISSION_PREFS = "companion_bluetooth_permissions"
         private const val BT_PERMISSION_ASKED_PREFIX = "asked:"

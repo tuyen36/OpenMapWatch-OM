@@ -63,6 +63,26 @@
     <string name="download_started">Đã bắt đầu tải vùng đã chọn…</string>
     <string name="download_cancelled">Đã hủy tải vùng đã chọn.</string>
 
+    <!-- Nhấn giữ trên bản đồ: chỉ đường / lưu vị trí -->
+    <string name="save_place">Lưu vị trí này</string>
+    <string name="unsave_place">Bỏ lưu vị trí này</string>
+    <string name="saved_place_star">Vị trí đã lưu</string>
+    <string name="saved_places_button">Vị trí đã lưu (★)</string>
+    <string name="saved_places_title">Vị trí đã lưu</string>
+    <string name="saved_places_empty">Chưa có vị trí nào được lưu.\nNhấn giữ một điểm trên bản đồ rồi chọn “Lưu vị trí này”.</string>
+    <string name="saved_places_count">Đã lưu %1$d vị trí • chạm để xem trên bản đồ</string>
+    <string name="saved_place_unknown_title">Điểm trên bản đồ</string>
+    <string name="saved_place_saved_toast">Đã lưu vị trí ★</string>
+    <string name="saved_place_removed_toast">Đã bỏ lưu vị trí.</string>
+    <string name="saved_place_deleted_toast">Đã xóa vị trí đã lưu.</string>
+    <string name="saved_place_delete">Xóa vị trí đã lưu</string>
+
+    <!-- Chế độ sáng / tối thủ công -->
+    <string name="theme_switch_to_dark">Chuyển sang chế độ tối</string>
+    <string name="theme_switch_to_light">Chuyển sang chế độ sáng</string>
+    <string name="theme_dark_on">Đã bật chế độ tối</string>
+    <string name="theme_light_on">Đã bật chế độ sáng</string>
+
     <!-- Chỉ đường / dẫn đường ngoại tuyến -->
     <string name="route_to_here">Chỉ đường</string>
     <string name="route_title">Lộ trình</string>

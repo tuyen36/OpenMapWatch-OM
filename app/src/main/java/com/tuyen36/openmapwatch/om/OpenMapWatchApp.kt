@@ -15,6 +15,7 @@ class OpenMapWatchApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ThemeSettings.applySavedAppTheme(this)
         organicMaps = OrganicMaps(
             this,
             "openmapwatch",

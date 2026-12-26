@@ -5,7 +5,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <app.organicmaps.sdk.MapView
+    <com.tuyen36.openmapwatch.om.LongPressMapView
         android:id="@+id/map"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
@@ -58,6 +58,25 @@
             android:layout_marginTop="8dp"
             android:contentDescription="@string/btn_companion"
             app:srcCompat="@drawable/ic_companion" />
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/btn_saved"
+            style="?attr/floatingActionButtonSmallStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:contentDescription="@string/saved_places_button"
+            app:srcCompat="@drawable/ic_star"
+            app:tint="@color/star" />
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/btn_theme"
+            style="?attr/floatingActionButtonSmallStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:contentDescription="@string/theme_switch_to_dark"
+            app:srcCompat="@drawable/ic_dark_mode" />
     </LinearLayout>
 
     <LinearLayout
